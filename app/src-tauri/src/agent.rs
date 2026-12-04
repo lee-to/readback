@@ -1,9 +1,9 @@
-use crate::review::ReviewProfile;
+use crate::review::{Review, ReviewProfile};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     env, fs,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::mpsc::{self, Receiver},
@@ -23,6 +23,7 @@ pub enum TurnMode {
 }
 
 pub trait ReviewAgent {
+    fn profile(&self) -> Option<&ReviewProfile>;
     fn open_thread(&mut self, cwd: &Path, mode: TurnMode) -> Result<String>;
     fn review(
         &mut self,
@@ -35,16 +36,16 @@ pub trait ReviewAgent {
     ) -> Result<String>;
 }
 
-pub fn connect(cwd: &Path, profile: Option<&ReviewProfile>) -> Result<Codex<'static>> {
-    let mut codex = Codex::start(cwd)?;
+pub fn connect<'a>(cwd: &Path, review: &Review, profile: Option<&ReviewProfile>, check: Option<&'a dyn Fn() -> Result<()>>) -> Result<Box<dyn ReviewAgent + 'a>> {
+    if let Some(profile) = profile.filter(|p| p.provider.is_some()) {
+        if env::var_os("READBACK_BB_REVIEW").is_none() {
+            return Err("Продолжите это ревью в bb, где был выбран провайдер.".into());
+        }
+        return Ok(Box::new(crate::bb_worker::Worker::new(review, profile, check)));
+    }
+    let mut codex = Codex::start_with_check(cwd, false, check)?;
     codex.profile = profile.cloned();
-    Ok(codex)
-}
-
-pub fn connect_overhead<'a>(cwd: &Path, profile: Option<&ReviewProfile>, check: &'a dyn Fn() -> Result<()>) -> Result<Codex<'a>> {
-    let mut codex = Codex::start_with_check(cwd, false, Some(check))?;
-    codex.profile = profile.cloned();
-    Ok(codex)
+    Ok(Box::new(codex))
 }
 
 #[derive(Deserialize, Serialize)]
@@ -94,6 +95,49 @@ pub struct CommandOutput {
     pub code: i64,
     pub stdout: String,
     pub stderr: String,
+}
+
+pub(crate) fn local_process(mut command: Command, input: String, timeout: Duration, cap: usize,
+                           check: Option<&dyn Fn() -> Result<()>>) -> Result<CommandOutput> {
+    let mut child = command.env_remove("READBACK_BB_WORKER_KEY").env_remove("READBACK_BB_WORKER_PORT").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().map_err(|error| error.to_string())?;
+    let mut stdin = child.stdin.take().expect("piped input");
+    let stdout = child.stdout.take().expect("piped output");
+    let stderr = child.stderr.take().expect("piped diagnostics");
+    let (writer, output, errors) = (thread::spawn(move || stdin.write_all(input.as_bytes())),
+        thread::spawn(move || bounded_output(stdout, cap)), thread::spawn(move || bounded_output(stderr, cap)));
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        let state = match check.map(|check| check()).transpose() {
+            Ok(_) if Instant::now() >= deadline => Err("Команда не завершилась вовремя.".into()),
+            Ok(_) => child.try_wait().map_err(|error| error.to_string()),
+            Err(error) => Err(error),
+        };
+        match state {
+            Ok(Some(status)) => break status,
+            Ok(None) => thread::sleep(Duration::from_millis(75)),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        }
+    };
+    let _ = writer.join();
+    let read = |handle: thread::JoinHandle<std::io::Result<String>>| handle.join()
+        .map_err(|_| "Не удалось прочитать вывод команды.".to_owned())?
+        .map_err(|error| error.to_string());
+    Ok(CommandOutput { code: i64::from(status.code().unwrap_or(-1)), stdout: read(output)?, stderr: read(errors)? })
+}
+
+fn bounded_output(mut channel: impl Read, cap: usize) -> std::io::Result<String> {
+    let mut bytes = Vec::new();
+    channel.by_ref().take(cap as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > cap {
+        std::io::copy(&mut channel, &mut std::io::sink())?;
+        bytes.truncate(cap);
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn codex_binary(paths: &[PathBuf]) -> Result<PathBuf> {
@@ -153,6 +197,8 @@ impl<'a> Codex<'a> {
         let binary = codex_binary(&paths)?;
         let mut child = Command::new(binary)
             .args(["app-server", "--listen", "stdio://"])
+            .env_remove("READBACK_BB_WORKER_KEY")
+            .env_remove("READBACK_BB_WORKER_PORT")
             .env(
                 "PATH",
                 env::join_paths(paths).map_err(|error| error.to_string())?,
@@ -248,13 +294,15 @@ impl<'a> Codex<'a> {
     }
 }
 
-const REVIEW_WRITING_STYLE: &str = "Пиши для инженера, который впервые видит проект и может не знать стек. \
+pub(crate) const REVIEW_WRITING_STYLE: &str = "Пиши для инженера, который впервые видит проект и может не знать стек. \
 Начинай с сути: что происходит и при каком условии. Обычно достаточно одного-двух коротких предложений на пояснение. \
 Опускай вводные фразы, пересказ заголовка и повторы между полями. В сводке назови главное изменение. \
 Для решения объясни причину и компромисс, для теста — наблюдаемый результат или конкретный пробел, для проблемы — условие и последствие. \
 Если данных мало, укажи, чего именно не удалось проверить. Сохраняй существенные оговорки, точные цитаты ТЗ и ссылки на строки.";
 
 impl ReviewAgent for Codex<'_> {
+    fn profile(&self) -> Option<&ReviewProfile> { self.profile.as_ref() }
+
     fn open_thread(&mut self, cwd: &Path, mode: TurnMode) -> Result<String> {
         let role = match mode {
             TurnMode::Intent => "Use only the supplied brief and explicit human clarifications. Do not read files or use tools. Extract requirements in Russian.",
@@ -282,6 +330,7 @@ impl ReviewAgent for Codex<'_> {
         let started = self.call("thread/start", params, Duration::from_secs(35))?;
         if self.profile.is_none() && !matches!(mode, TurnMode::Overhead) {
             self.profile = started["model"].as_str().map(|model| ReviewProfile {
+                provider: None,
                 model: model.to_owned(),
                 effort: started["reasoningEffort"].as_str().map(str::to_owned),
             });

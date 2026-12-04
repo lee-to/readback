@@ -1,6 +1,7 @@
 mod activity;
 mod focus;
 mod agent;
+mod bb_worker;
 mod brief;
 mod layers;
 mod overhead;
@@ -9,7 +10,7 @@ mod review;
 mod triage;
 mod workspace;
 
-use agent::{Result, ReviewAgent, TurnMode, absolute_directory};
+use agent::{Result, TurnMode, absolute_directory};
 use review::{AdditionalFindings, Feedback, Review, Revision, WorkspaceMode};
 #[cfg(test)]
 use review::Report;
@@ -422,7 +423,11 @@ fn create_review(data: &Path, db: &Connection, input: ReviewInput) -> Result<Rev
         return Err("Команда проверки не читается. Проверьте кавычки.".into());
     }
     let repository = review::find_project(db, &input.project)?;
-    if let Some(profile) = &input.profile {
+    if input.profile.as_ref().is_some_and(|profile| profile.provider.is_some()) {
+        if env::var_os("READBACK_BB_REVIEW").is_none() {
+            return Err("Этот провайдер доступен при запуске ревью из bb.".into());
+        }
+    } else if let Some(profile) = &input.profile {
         let catalog = agent::models(&repository)?;
         let model = catalog.iter().find(|m| m.model == profile.model).ok_or("Модель больше недоступна в Codex.")?;
         let supported = &model.supported_reasoning_efforts;
@@ -532,7 +537,6 @@ fn run_agent(
         .map_err(|error| format!("Подготовка рабочей папки · {error}"))?;
     let before = workspace.snapshot(review)
         .map_err(|error| format!("Подготовка рабочей папки · {error}"))?;
-    let last_revision = review.revisions.last();
     let (mut report, mut layers, profile) = layers::run(data, db, review, &before, json!(notes), &note_ids, &progress)?;
     progress("Проверяем ссылки и сохраняем снимок");
     let tree = workspace.snapshot(review)?;
@@ -540,7 +544,7 @@ fn run_agent(
         return Err("Файлы изменились во время ревью. Повторите анализ текущей версии.".into());
     }
     let files = workspace.files(&review.worktree, &review.base, &tree)?;
-    let changes_since_previous = last_revision.map(|previous| {
+    let changes_since_previous = review.revisions.last().map(|previous| {
         workspace.files(&review.worktree, &previous.tree, &tree)
     }).transpose()?;
     let has_working_changes = Some(workspace.has_working_changes(review, &tree)?);
@@ -594,7 +598,8 @@ fn find_more_issues(
 ) -> Result<()> {
     let answers = layers::answers(review);
     let skipped = triage::skipped_findings(review);
-    let revision = review.revisions.last_mut().filter(|revision| revision.id == id)
+    let mut workspace = Workspace::open(&review.repository, data)?;
+    let revision = review.revisions.last().filter(|revision| revision.id == id)
         .ok_or("Выберите текущую версию ревью.")?;
     let overhead: Vec<_> = overhead::list(db, &review.id, id)?.into_iter()
         .filter(|note| note.verdict.as_deref() == Some("overhead")).collect();
@@ -607,8 +612,10 @@ fn find_more_issues(
         "Сделай независимый дополнительный проход инженерного ревью в режиме чтения. Сначала изучи изменения через git diff <base> <snapshot>. Для чтения файлов используй git show <snapshot>:<path>. Проверь изменённое поведение и затронутых вызывающих: крайние случаи, несовместимые изменения, неподтверждённые сценарии тестов и выход за рамки ТЗ. {scope} {evidence} {criteria} Используй ограничение приёмки из report.acceptance_limit как контекст. {duplicates} Перед выдачей сравни кандидатов между собой, с report, layers, review_notes и additional_review. Повторы исключи из findings, даже если изменились заголовок, формулировка или ссылка на соседнюю строку. Отдельно прочитай skipped_findings. {skipped_rule} Проверяй выводы по коду.\n\nВерни до восьми новых конкретных выводов на русском языке. Для каждого выбери kind: error только для доказанного расхождения с требованием ТЗ, явным уточнением или контрактом, который нарушил данный diff, clarification если подтверждённое кодом поведение нарушает одну из допустимых трактовок требования, risk при условном последствии на достижимом пути с известным требованием или контрактом, recommendation для минимального улучшения внесённого изменения с конкретной пользой для этой задачи. Для clarification опиши в explanation неоднозначность и один конкретный вопрос, который изменит вердикт. Укажи краткий заголовок, условие возникновения и практическое последствие в explanation, а также от одной до трёх ссылок на точные строки текущего снимка в anchors. Для пробела тестов укажи строку непроверенного поведения или существующей проверки. Если новых проблем с доказательствами нет, верни пустой findings. Не меняй файлы, не запускай тесты и не выдавай предположения за находки.\n\n{context}",
         criteria = quality::CRITERIA, scope = review::FINDING_SCOPE, evidence = review::REVIEW_EVIDENCE, duplicates = triage::DUPLICATE_RULE, skipped_rule = triage::SKIPPED_FINDING_RULE
     );
-    progress("Запускаем отдельную проверку Codex");
-    let mut agent = agent::connect(&review.repository, review.profile.as_ref())?;
+    progress(if review.profile.as_ref().is_some_and(|p| p.provider.is_some()) {
+        "Запускаем отдельную проверку агента"
+    } else { "Запускаем отдельную проверку Codex" });
+    let mut agent = agent::connect(&review.repository, review, review.profile.as_ref(), None)?;
     let thread = agent.open_thread(&review.repository, TurnMode::Read)?;
     let response = agent.review(
         &review.repository, &thread, prompt,
@@ -627,7 +634,7 @@ fn find_more_issues(
     }
 
     progress("Сверяем ссылки со снимком");
-    let mut workspace = Workspace::open(&review.repository, data)?;
+    let revision = review.revisions.last_mut().expect("validated current revision");
     let additional = revision.additional_review.get_or_insert_with(Default::default);
     additional.added = 0;
     additional.unverified = 0;

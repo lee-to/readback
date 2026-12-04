@@ -1,5 +1,5 @@
 use crate::{
-    agent::{self, Result, ReviewAgent, TurnMode},
+    agent::{self, Result, TurnMode},
     overhead,
     review::{Anchor, Feedback, RecheckStatus, Review, Revision},
 };
@@ -318,7 +318,7 @@ pub fn assess(review: &Review, revision: &Revision, index: usize, check: &dyn Fn
         duplicates = DUPLICATE_RULE, skipped_rule = SKIPPED_FINDING_RULE,
         scope = crate::review::FINDING_SCOPE, evidence = crate::review::REVIEW_EVIDENCE,
     );
-    let mut agent = agent::connect_overhead(&review.worktree, review.profile.as_ref(), check)?;
+    let mut agent = agent::connect(&review.worktree, review, revision.profile.as_ref().or(review.profile.as_ref()), Some(check))?;
     let thread = agent.open_thread(&review.worktree, TurnMode::Overhead)?;
     let response = agent.review(
         &review.worktree,

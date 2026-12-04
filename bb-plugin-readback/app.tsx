@@ -6,6 +6,7 @@ import { Icon } from "../app/src/icons";
 import { basename } from "../app/src/projects";
 import type { ReviewHandoff } from "../app/src/task";
 import type { ProjectFolder, ReadbackApi } from "../app/src/api";
+import { isReviewProvider, type ReviewModel } from "../app/src/model";
 import "../app/src/style.css";
 import "./theme.css";
 import { captureThreadSelection, ThreadReview } from "./thread-review";
@@ -52,6 +53,21 @@ function ReadbackPage({ initialReview, initialReviewId, initialBbThreadId, sideP
 
     return {
       invoke: async (command, args = {}) => wait(await current.current.rpc.call("invoke", { command, args } as BridgeRequest)),
+      reviewProviders: async (project, threadId) => {
+        const { providers, preferred } = await wait<{
+          providers: { id: string; displayName: string }[];
+          preferred?: { providerId: string; model: string; reasoningLevel?: string | null } | null;
+        }>(await current.current.rpc.call("invoke", { command: "bb_review_catalog", args: { project, ...(threadId && { threadId }) } }));
+        return {
+          ids: providers.map(({ id }) => id).filter(isReviewProvider),
+          labels: Object.fromEntries(providers.map(({ id, displayName }) => [id, displayName])),
+          preferred: preferred && isReviewProvider(preferred.providerId)
+            ? { provider: preferred.providerId, model: preferred.model, effort: preferred.reasoningLevel || null } : undefined,
+        };
+      },
+      reviewModels: async (project, provider, threadId) => wait<ReviewModel[]>(
+        await current.current.rpc.call("invoke", { command: "bb_review_models", args: { project, provider, ...(threadId && { threadId }) } }),
+      ),
       listProjectFolders: async () => {
         const { sdk } = current.current;
         const [projects, { primaryHostId }] = await Promise.all([sdk.projects.list(), sdk.system.config()]);
@@ -135,8 +151,8 @@ function ReadbackPage({ initialReview, initialReviewId, initialBbThreadId, sideP
       draftKey: `readback:${review.id}:${revision.id}:${handoff.kind}:${hash}`,
       initialPrompt: prompt,
       defaultProjectId: projectId,
-      defaultProviderId: "codex",
-      defaultModel: profile?.model,
+      defaultProviderId: profile?.provider ?? "codex",
+      defaultModel: profile?.model || undefined,
       defaultReasoningLevel: profile?.effort ?? undefined,
       defaultEnvironment,
       layout: "document",

@@ -1,6 +1,6 @@
 [package]
 name = "readback"
-version = "0.1.49"
+version = "0.1.52"
 edition = "2024"
 
 [features]

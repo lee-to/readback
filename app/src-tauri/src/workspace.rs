@@ -3,15 +3,17 @@ use crate::review::{Anchor, Check, Review, Source, WorkspaceMode};
 use serde::Serialize;
 use serde_json::json;
 use std::{
-    fs,
+    env, fs,
     path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
 };
 use uuid::Uuid;
 
 const NULL_DEVICE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 
 pub struct Workspace {
-    codex: Codex<'static>,
+    codex: Option<Codex<'static>>,
     scratch: PathBuf,
 }
 
@@ -33,7 +35,7 @@ pub struct ReviewWorkspace {
 impl Workspace {
     pub fn open(repository: &Path, scratch: &Path) -> Result<Self> {
         Ok(Self {
-            codex: Codex::start(repository)?,
+            codex: if env::var_os("READBACK_BB_REVIEW").is_some() { None } else { Some(Codex::start(repository)?) },
             scratch: scratch.to_owned(),
         })
     }
@@ -52,18 +54,21 @@ impl Workspace {
             "commit.gpgSign=false",
         ];
         command.extend_from_slice(args);
-        let output = self.codex.exec(
-            cwd,
-            &command,
-            json!({"type":"dangerFullAccess"}),
-            json!({
-                "GIT_INDEX_FILE":index, "GIT_DIR":null, "GIT_WORK_TREE":null, "GIT_COMMON_DIR":null,
-                "GIT_CONFIG_COUNT":null, "GIT_CONFIG_PARAMETERS":null, "GIT_EXTERNAL_DIFF":null,
-                "GIT_TERMINAL_PROMPT":"0", "GIT_ALLOW_PROTOCOL":"file:https:ssh",
-            }),
-            60,
-            256 * 1024,
-        )?;
+        let variables = json!({
+            "GIT_INDEX_FILE":index, "GIT_DIR":null, "GIT_WORK_TREE":null, "GIT_COMMON_DIR":null,
+            "GIT_CONFIG_COUNT":null, "GIT_CONFIG_PARAMETERS":null, "GIT_EXTERNAL_DIFF":null,
+            "GIT_TERMINAL_PROMPT":"0", "GIT_ALLOW_PROTOCOL":"file:https:ssh",
+        });
+        let output = if let Some(codex) = &mut self.codex {
+            codex.exec(cwd, &command, json!({"type":"dangerFullAccess"}), variables, 60, 256 * 1024)?
+        } else {
+            let mut git = Command::new("git");
+            git.current_dir(cwd).args(&command[1..]);
+            for (key, value) in variables.as_object().expect("Git environment") {
+                if let Some(value) = value.as_str() { git.env(key, value); } else { git.env_remove(key); }
+            }
+            crate::agent::local_process(git, String::new(), Duration::from_secs(60), 256 * 1024, None)?
+        };
         if output.code != 0 {
             let detail = if output.stderr.trim().is_empty() {
                 output.stdout
@@ -413,18 +418,18 @@ impl Workspace {
             return Err("Укажите команду проверки при создании ревью.".into());
         }
         let args: Vec<_> = command.iter().map(String::as_str).collect();
-        let CommandOutput {
-            code,
-            stdout,
-            stderr,
-        } = self.codex.exec(
-            &review.worktree,
-            &args,
-            json!({"type": if local { "dangerFullAccess" } else { "readOnly" }}),
-            json!({"GIT_TERMINAL_PROMPT":"0"}),
-            180,
-            32 * 1024,
-        )?;
+        let CommandOutput { code, stdout, stderr } = if self.codex.is_none() && local {
+            let mut cmd = Command::new(args[0]);
+            cmd.current_dir(&review.worktree).args(&args[1..]).env("GIT_TERMINAL_PROMPT", "0");
+            crate::agent::local_process(cmd, String::new(), Duration::from_secs(180), 32 * 1024, None)?
+        } else {
+            if self.codex.is_none() { self.codex = Some(Codex::start(&review.repository)?); }
+            self.codex.as_mut().expect("check runner").exec(
+                &review.worktree, &args,
+                json!({"type": if local { "dangerFullAccess" } else { "readOnly" }}),
+                json!({"GIT_TERMINAL_PROMPT":"0"}), 180, 32 * 1024,
+            )?
+        };
         Ok(Check {
             command: review.check_command.clone(),
             local,

@@ -1,5 +1,5 @@
 use crate::{
-    agent::{self, Result, ReviewAgent, TurnMode},
+    agent::{self, Result, TurnMode},
     review::{self, Review, Revision},
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -124,8 +124,9 @@ pub fn requeue_scope_assessment(db: &Connection, id: &str, revision: &str, findi
 fn pending(db: &Connection) -> Result<bool> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM overhead WHERE state IN ('queued', 'running')
-         AND NOT EXISTS (SELECT 1 FROM overhead_control WHERE review=overhead.review AND paused=1))",
-        [],
+         AND NOT EXISTS (SELECT 1 FROM overhead_control WHERE review=overhead.review AND paused=1)
+         AND (?1 OR NOT EXISTS (SELECT 1 FROM reviews WHERE id=overhead.review AND json_extract(document, '$.profile.provider') IS NOT NULL)))",
+        [env::var_os("READBACK_BB_REVIEW").is_some()],
         |row| row.get(0),
     )
     .map_err(|error| error.to_string())
@@ -190,9 +191,10 @@ fn claim(db: &Connection) -> Result<Option<Job>> {
         "UPDATE overhead SET state='running' WHERE rowid=(
            SELECT rowid FROM overhead WHERE state='queued'
            AND NOT EXISTS (SELECT 1 FROM overhead_control WHERE review=overhead.review AND paused=1)
+           AND (?1 OR NOT EXISTS (SELECT 1 FROM reviews WHERE id=overhead.review AND json_extract(document, '$.profile.provider') IS NOT NULL))
            ORDER BY (block GLOB '@note/*') DESC, rowid LIMIT 1)
          RETURNING review, revision, block, COALESCE((SELECT generation FROM overhead_control WHERE review=overhead.review), 0)",
-        [],
+        [env::var_os("READBACK_BB_REVIEW").is_some()],
         |row| {
             Ok(Job {
                 review: row.get(0)?,
@@ -213,6 +215,7 @@ fn claims_findings_before_block_reviews_in_queue_order() {
     db.execute_batch(
         "CREATE TABLE overhead (review TEXT, revision TEXT, block TEXT, state TEXT);
          CREATE TABLE overhead_control (review TEXT PRIMARY KEY, paused INTEGER, generation INTEGER);
+         CREATE TABLE reviews (id TEXT PRIMARY KEY, document TEXT);
          INSERT INTO overhead VALUES ('r', 'v', 'R1', 'queued'), ('r', 'v', '@note/0', 'done'),
            ('r', 'v', '@note/1', 'queued'), ('r', 'v', '@note/2', 'queued'), ('r', 'v', 'T1', 'queued');",
     ).unwrap();
@@ -229,6 +232,7 @@ fn pausing_preserves_other_reviews_and_invalidates_the_running_attempt() {
     db.execute_batch(
         "CREATE TABLE overhead (review TEXT, revision TEXT, block TEXT, state TEXT);
          CREATE TABLE overhead_control (review TEXT PRIMARY KEY, paused INTEGER, generation INTEGER);
+         CREATE TABLE reviews (id TEXT PRIMARY KEY, document TEXT);
          INSERT INTO overhead VALUES ('r', 'v', '@note/0', 'done'), ('r', 'v', '@note/1', 'queued'),
            ('r', 'old', 'R1', 'queued'), ('other', 'v', 'R1', 'queued');",
     ).unwrap();
@@ -293,6 +297,7 @@ fn examine(db: &Connection, job: &Job) -> Result<(Finding, String)> {
         .iter()
         .find(|revision| revision.id == job.revision)
         .ok_or("Версия ревью недоступна.")?;
+    let profile = revision.profile.as_ref().or(review.profile.as_ref());
     if let Some(index) = job.block.strip_prefix("@note/").and_then(|s| s.parse().ok()) {
         let (assessment, thread) = crate::triage::assess(&review, revision, index, &check)?;
         return Ok((Finding { verdict: "assessed".into(), comment: serde_json::to_string(&assessment).map_err(|e| e.to_string())? }, thread));
@@ -346,7 +351,7 @@ fn examine(db: &Connection, job: &Job) -> Result<(Finding, String)> {
         "type":"object","additionalProperties":false,"required":["verdict","comment"],
         "properties":{"verdict":{"type":"string","enum":["overhead","reasonable","uncertain"]},"comment":{"type":"string"}}
     });
-    let mut agent = agent::connect_overhead(&review.repository, review.profile.as_ref(), &check)?;
+    let mut agent = agent::connect(&review.repository, &review, profile, Some(&check))?;
     let thread = agent.open_thread(&review.repository, TurnMode::Overhead)?;
     let response = agent.review(
         &review.repository,
@@ -357,13 +362,13 @@ fn examine(db: &Connection, job: &Job) -> Result<(Finding, String)> {
         &|_| {},
     )?;
     let mut finding: Finding = serde_json::from_str(&response)
-        .map_err(|error| format!("Codex вернул некорректный комментарий: {error}"))?;
+        .map_err(|error| format!("Агент вернул некорректный комментарий: {error}"))?;
     if !matches!(
         finding.verdict.as_str(),
         "overhead" | "reasonable" | "uncertain"
     ) || finding.comment.trim().is_empty()
     {
-        return Err("Codex не вернул вывод проверки.".into());
+        return Err("Агент не вернул вывод проверки.".into());
     }
     finding.comment = finding.comment.trim().chars().take(1500).collect();
     Ok((finding, thread))

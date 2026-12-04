@@ -3,7 +3,7 @@ import { useBbNavigate, useComposers, useRpc, useSdk, type ComposerSelection } f
 import type { ComponentProps, ReactNode } from "react";
 import type { rpcContract } from "./server";
 import type { App } from "../app/src/app";
-import type { Desktop } from "../app/src/model";
+import { isReviewProvider, type Desktop } from "../app/src/model";
 import { legacyHandoffReview } from "../app/src/task";
 
 type Timeline = Awaited<ReturnType<ReturnType<typeof useSdk>["threads"]["timeline"]>>;
@@ -90,12 +90,13 @@ export function ThreadReview({ threadId, render }: {
       if (environment.hostId !== config.primaryHostId) {
         throw new Error("Рабочая папка этой сессии находится на другом компьютере. Для ревью нужна папка на машине сервера.");
       }
-      const codex = thread.providerId === "codex" && (!selected?.providerId || selected.providerId === "codex");
+      const chosenProvider = selected?.providerId || thread.providerId;
+      const provider = isReviewProvider(chosenProvider) ? chosenProvider : undefined;
       const [timeline, defaults] = await Promise.all([
         sdk.threads.timeline({ threadId, segmentLimit: "8", signal }).catch(() => null),
-        codex && !selected?.model ? sdk.threads.defaultExecutionOptions({ threadId, signal }).catch(() => null) : null,
+        provider === thread.providerId && !selected?.model ? sdk.threads.defaultExecutionOptions({ threadId, signal }).catch(() => null) : null,
       ]);
-      const model = codex ? selected?.model || defaults?.model : undefined;
+      const model = provider ? selected?.model || defaults?.model : undefined;
       const text = timeline && "rows" in timeline ? latestUserText(timeline.rows) : "";
       if (!signal.aborted) setState({ draft: {
         threadId,
@@ -103,7 +104,8 @@ export function ThreadReview({ threadId, render }: {
         title: thread.title ?? thread.titleFallback ?? "Исходная сессия",
         task: text.slice(0, 7800).trimEnd(),
         targetBranch: environment.baseBranch,
-        profile: model ? { model, effort: (selected?.model ? selected.reasoningLevel : defaults?.reasoningLevel) || null } : undefined,
+        providerId: chosenProvider,
+        profile: model ? { provider, model, effort: (selected?.model ? selected.reasoningLevel : defaults?.reasoningLevel) || null } : undefined,
       } });
     }
     void readThread().catch((error: unknown) => {

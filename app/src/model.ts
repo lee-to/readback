@@ -27,8 +27,13 @@ export type AdditionalFinding = { kind?: FindingKind | null; title: string; expl
 
 export type FindingDecision = "accepted" | "rejected";
 
-export type ReviewProfile = { model: string; effort: string | null };
-export type CodexModel = {
+export type ReviewProvider = string;
+export type ReviewProfile = { provider?: ReviewProvider; model: string; effort: string | null };
+export const reviewProviderNames: Partial<Record<ReviewProvider, string>> = { codex: "Codex", "claude-code": "Claude Code" };
+export function isReviewProvider(id?: string): id is ReviewProvider {
+  return Boolean(id && id.length <= 128 && !/\s/.test(id));
+}
+export type ReviewModel = {
   model: string; displayName: string; isDefault: boolean; defaultReasoningEffort: string;
   supportedReasoningEfforts: { reasoningEffort: string }[];
 };

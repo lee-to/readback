@@ -11,6 +11,7 @@ import { blockResults, overheadResult, scenarioGapSupported, type BlockResults }
 import { Trace, traceRows, type DetailTab } from "./trace";
 import { DecisionMap, LayerLinks, type LayerActions } from "./layers";
 import { Behavior } from "./flow";
+import { reviewProviderNames } from "./model";
 import type { Block, Desktop, ReviewActivity, Feedback, FindingDecision, OverheadNote, Review, ReviewInput, ReviewProfile } from "./model";
 import type { ReadbackApi } from "./api";
 import { discussionHandoff, taskPrompt, type ReviewHandoff, type ReviewTask } from "./task";
@@ -22,7 +23,7 @@ import { basename, branchName, EditReviewTask, Projects, ReviewSetup } from "./p
 const tabs = { trace: "По ТЗ", behavior: "Поведение", decisions: "Решения", tests: "Тесты", quality: "Качество", issues: "Все замечания" };
 type Tab = keyof typeof tabs;
 
-type IncomingReview = { threadId: string; path: string; title: string; task: string; targetBranch: string | null; profile?: ReviewProfile; returnToThread: () => void };
+type IncomingReview = { threadId: string; path: string; title: string; task: string; targetBranch: string | null; providerId?: string; profile?: ReviewProfile; returnToThread: () => void };
 type Route = { view: "projects" | "create-project" | "project"; project?: string; review?: string; createReview?: boolean; incoming?: IncomingReview };
 
 function sessionSource(review: Review) {
@@ -35,7 +36,7 @@ function reviewTask(review: Review) {
   return review.task || review.task_instruction || "";
 }
 
-function preparationFailure(error: string) {
+function preparationFailure(error: string, provider?: string) {
   if (error.startsWith("Получение ТЗ · ")) {
     return { title: "Не удалось получить ТЗ", detail: error.slice("Получение ТЗ · ".length) };
   }
@@ -44,7 +45,9 @@ function preparationFailure(error: string) {
   }
   if (error.startsWith("2/3") || error.startsWith("3/3")) {
     const stage = error.startsWith("2/3") ? "разборе изменений" : "критической проверке";
-    const detail = error.includes("403 Forbidden") ? "Сервис Codex отклонил запрос (HTTP 403). Проверь доступ к Codex и продолжи ревью."
+    const detail = error.includes("403 Forbidden") ? provider && provider !== "codex"
+      ? "Провайдер ревью отклонил запрос (HTTP 403). Проверьте доступ к выбранному провайдеру в bb и продолжите ревью."
+      : "Сервис Codex отклонил запрос (HTTP 403). Проверьте доступ к Codex и продолжите ревью."
       : error.replace(/^[23]\/3 · [^.·]+(?: · |\. )/, "");
     return { title: `Ревью остановилось на ${stage}`, detail, resume: true };
   }
@@ -69,7 +72,7 @@ function selectedReview(project: string, reviews: Review[], activity: ReviewActi
 const reviewStages = ["Разбор требований", "Разбор изменений", "Критическая проверка"];
 const additionalStages = ["Подготовка контекста", "Поиск замечаний", "Сверка ссылок"];
 const additionalPhases: Record<string, number> = {
-  "Ищем дополнительные проблемы": 0, "Запускаем отдельную проверку Codex": 1,
+  "Ищем дополнительные проблемы": 0, "Запускаем отдельную проверку Codex": 1, "Запускаем отдельную проверку агента": 1,
   "Агент выполняет команду": 1, "Сверяем ссылки со снимком": 2,
 };
 
@@ -195,7 +198,7 @@ function OverheadComment({ note, onRetry }: {
     </> : note?.state === "failed" ? <>
       <p className="warning">{note.comment}</p>
       {onRetry && <button className="button" type="button" onClick={onRetry}>Повторить проверку</button>}
-    </> : <p className="quiet">{note?.state === "paused" ? "Проверка остановлена" : note?.state === "running" ? "Codex проверяет блок…" : note ? "В очереди на проверку" : "Комментария пока нет"}</p>}
+    </> : <p className="quiet">{note?.state === "paused" ? "Проверка остановлена" : note?.state === "running" ? "Агент проверяет блок…" : note ? "В очереди на проверку" : "Комментария пока нет"}</p>}
   </div>;
 }
 
@@ -270,7 +273,7 @@ export function App({ api, onHandoff, onReturnToBb, initialReview, initialReview
         createReview: true, incoming });
     }).catch((problem) => { if (mounted) setError(errorText(problem)); })
       .finally(() => { if (mounted) setConnecting(false); });
-    void api.invoke<boolean>("agent_status").then((status) => { if (mounted) setConnected(status); })
+    if (!api.reviewProviders) void api.invoke<boolean>("agent_status").then((status) => { if (mounted) setConnected(status); })
       .catch(() => { if (mounted) setConnected(false); });
     return () => {
       mounted = false;
@@ -356,7 +359,7 @@ export function App({ api, onHandoff, onReturnToBb, initialReview, initialReview
   const historical = Boolean(revision && revision.id !== latest?.id);
   const formVisible = Boolean(route.createReview);
   const bbThreadId = formVisible ? undefined : (review?.id === initialReviewId ? initialBbThreadId : undefined) ?? review?.bb_thread_id;
-  const prepFailure = review?.error && !formVisible && !running && preparationFailure(review.error);
+  const prepFailure = review?.error && !formVisible && !running && preparationFailure(review.error, review.profile?.provider);
   useLayoutEffect(() => {
     if (workspaceRef.current) workspaceRef.current.scrollTop = 0;
   }, [route.project, route.review, formVisible, revision?.id]);
@@ -729,10 +732,10 @@ export function App({ api, onHandoff, onReturnToBb, initialReview, initialReview
     <div className="readback-frame app-shell">
       <div className="app-top">
       <header className="toolbar">
-        <div className="brand" title={connected === undefined ? "Проверяем Codex" : connected ? "Codex подключён" : "Codex недоступен"}><img className="mark" src={markSrc} alt="" width="30" height="30" /><strong>Readback</strong></div>
+        <div className="brand" title={api.reviewProviders ? "Readback" : connected === undefined ? "Проверяем Codex" : connected ? "Codex подключён" : "Codex недоступен"}><img className="mark" src={markSrc} alt="" width="30" height="30" /><strong>Readback</strong></div>
         <span className="toolbar-repo" title={route.project}>{route.view === "project" && route.project ? basename(route.project) : "Проекты"}</span>
         <div className="toolbar-actions">
-          {connected === false && <span className="agent-status" role="status">Codex недоступен</span>}
+          {!api.reviewProviders && connected === false && <span className="agent-status" role="status">Codex недоступен</span>}
           {onReturnToBb && bbThreadId && <button className="button bb-open-side" type="button"
             aria-label="Readback" title="Открыть ревью справа в сессии"
             aria-description="Открыть ревью справа в сессии"
@@ -855,9 +858,10 @@ export function App({ api, onHandoff, onReturnToBb, initialReview, initialReview
                   {review.target_branch && <span>Цель <code>{branchName(review.target_branch)}</code></span>}
                 </p>
                 <p className="review-context">{profile ? <>
-                  <span>Модель <code>{profile.model}</code></span>
+                  {api.reviewProviders && <span>Провайдер <code>{reviewProviderNames[profile.provider ?? "codex"] ?? profile.provider}</code></span>}
+                  <span>Модель <code>{profile.model || "по умолчанию в bb"}</code></span>
                   <span>Уровень рассуждения <code>{profile.effort ?? "задаёт модель"}</code></span>
-                </> : revision ? "Модель и уровень рассуждения для этой версии не записаны." : "Модель и уровень рассуждения из настроек Codex."}</p>
+                </> : revision ? "Модель и уровень рассуждения для этой версии не записаны." : api.reviewProviders ? "Модель и уровень рассуждения будут указаны в отчёте ревью." : "Модель и уровень рассуждения из настроек Codex."}</p>
                 {prepFailure && <section className="review-failure alert" role="alert">
                   <div><strong>{prepFailure.title}</strong><p>{prepFailure.detail}</p></div>
                   <div className="form-actions">

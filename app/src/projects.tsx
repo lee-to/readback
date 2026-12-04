@@ -1,7 +1,8 @@
 import { ReviewPicker, type PickerOption } from "./picker";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import type { Branches, CodexModel, ReviewInput, ReviewProfile, WorkspaceMode } from "./model";
-import type { ProjectFolder, ReadbackApi } from "./api";
+import { isReviewProvider, reviewProviderNames } from "./model";
+import type { Branches, ReviewModel, ReviewInput, ReviewProfile, ReviewProvider, WorkspaceMode } from "./model";
+import type { ProjectFolder, ReadbackApi, ReviewProviders } from "./api";
 
 export function basename(path: string) {
   return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
@@ -149,7 +150,7 @@ export function EditReviewTask({ initial, instruction, disabled, onCancel, onSav
 
 export function ReviewSetup({ api, project, busy, incoming, onCreate, onCancel }: {
   api: ReadbackApi; project: string; busy: boolean;
-  incoming?: { threadId: string; title: string; task: string; targetBranch: string | null; profile?: ReviewProfile; returnToThread: () => void };
+  incoming?: { threadId: string; title: string; task: string; targetBranch: string | null; providerId?: string; profile?: ReviewProfile; returnToThread: () => void };
   onCreate: (input: ReviewInput) => void;
   onCancel: () => void;
 }) {
@@ -163,30 +164,48 @@ export function ReviewSetup({ api, project, busy, incoming, onCreate, onCancel }
   const [taskIsInstruction, setTaskIsInstruction] = useState(false);
   const [checkCommand, setCheckCommand] = useState("");
 
-  const [models, setModels] = useState<CodexModel[]>([]);
+  const [providerChoice, setProviderChoice] = useState<ReviewProvider>();
+  const [providers, setProviders] = useState<ReviewProviders>();
+  const defaults = incoming ? incoming.profile : providers?.preferred;
+  const preferred = incoming?.providerId ?? defaults?.provider ?? "codex";
+  const ids = providers?.ids ?? (api.reviewProviders ? [] : ["codex"] as ReviewProvider[]);
+  const provider = providerChoice ?? (isReviewProvider(preferred) && ids.includes(preferred) ? preferred : ids[0]);
+  const [catalog, setCatalog] = useState<{ provider: ReviewProvider; models: ReviewModel[]; error: string }>();
   const [modelId, setModelId] = useState("");
   const [effortChoice, setEffortChoice] = useState("");
-  const [catalogError, setCatalogError] = useState("");
   const [catalogAttempt, retryCatalog] = useState(0);
-  const importedModel = models.find((item) => item.model === incoming?.profile?.model);
+  const models = catalog?.provider === provider ? catalog?.models ?? [] : [];
+  const catalogError = catalog?.provider === provider ? catalog?.error ?? "" : "";
+  const importedModel = (defaults?.provider ?? "codex") === provider
+    ? models.find((item) => item.model === defaults?.model) : undefined;
   const model = models.find((item) => item.model === modelId) ?? importedModel ?? models.find((item) => item.isDefault) ?? models[0];
   const levels = model?.supportedReasoningEfforts.map((item) => item.reasoningEffort) ?? [];
-  const requestedEffort = effortChoice || (!modelId && importedModel ? incoming?.profile?.effort ?? "" : "");
+  const requestedEffort = effortChoice || (!modelId && importedModel ? defaults?.effort ?? "" : "");
   const effort = levels.includes(requestedEffort) ? requestedEffort
     : levels.includes("high") ? "high"
     : model && levels.includes(model.defaultReasoningEffort) ? model.defaultReasoningEffort : levels[0];
-  const canCreate = !busy && Boolean(branches && task.trim() && (model || catalogError));
+  const canUseCodexDefaults = provider === "codex" && !api.reviewProviders;
+  const canUseBbDefaults = Boolean(api.reviewProviders && provider && catalog?.provider === provider && !models.length);
+  const bbDefaults = canUseBbDefaults && defaults?.provider === provider ? defaults : undefined;
+  const canCreate = !busy && Boolean(branches && task.trim() && (model || canUseBbDefaults || (canUseCodexDefaults && catalogError)));
 
   useEffect(() => {
+    if (!api.reviewProviders) return;
     let active = true;
-    setCatalogError("");
-    void api.invoke<CodexModel[]>("review_models", { project }).then((items) => {
-      if (!active) return;
-      setModels(items);
-      if (!items.length) setCatalogError("Codex вернул пустой список моделей.");
-    }).catch((problem) => { if (active) setCatalogError(String(problem)); });
+    void api.reviewProviders(project, incoming?.threadId).then((value) => { if (active) setProviders(value); })
+      .catch((problem) => { if (active) setProviders({ids: [], notice: problem instanceof Error ? problem.message : String(problem)}); });
     return () => { active = false; };
-  }, [api, project, catalogAttempt]);
+  }, [api, project, incoming?.threadId]);
+
+  useEffect(() => {
+    if (!provider) return;
+    let active = true;
+    setCatalog(undefined);
+    void (api.reviewModels?.(project, provider, incoming?.threadId) ?? api.invoke<ReviewModel[]>("review_models", { project })).then((items) => {
+      if (active) setCatalog({provider, models: items, error: items.length ? "" : "Провайдер не вернул список моделей."});
+    }).catch((problem) => { if (active) setCatalog({provider, models: [], error: String(problem)}); });
+    return () => { active = false; };
+  }, [api, project, provider, catalogAttempt, incoming?.threadId]);
 
   const selection = useRef({ source, target });
   selection.current = { source, target };
@@ -239,7 +258,8 @@ export function ReviewSetup({ api, project, busy, incoming, onCreate, onCancel }
   function submit(event: FormEvent) {
     event.preventDefault();
     if (canCreate) onCreate({
-      profile: model ? { model: model.model, effort: effort ?? null } : null,
+      profile: model ? { ...(api.reviewProviders && {provider}), model: model.model, effort: effort ?? null }
+        : canUseBbDefaults ? { provider, model: bbDefaults?.model ?? "", effort: bbDefaults?.effort ?? null } : null,
       project, task: task.trim(), taskIsInstruction, checkCommand: mode === "commits" ? "" : checkCommand.trim(), mode,
       sourceBranch: source || null, targetBranch: target || null,
       ...(incoming && { bbThreadId: incoming.threadId }),
@@ -275,28 +295,42 @@ export function ReviewSetup({ api, project, busy, incoming, onCreate, onCancel }
           <span><strong>Worktree</strong><small>Отдельная копия из коммита выбранной ветки.</small></span>
         </label>
       </fieldset>
+      {api.reviewProviders && <>
+        <ReviewPicker kind="provider" label="Провайдер ревью" value={provider ?? ""}
+          options={ids.length ? ids.map((id) => ({value: id, label: providers?.labels?.[id] ?? reviewProviderNames[id] ?? id}))
+            : [{value: "", label: providers ? "Нет доступных провайдеров" : "Загружаем провайдеров…"}]}
+          disabled={busy || !ids.length} onChange={(id) => {
+            if (isReviewProvider(id)) { setProviderChoice(id); setModelId(""); setEffortChoice(""); }
+          }} />
+        {providers?.notice && <small className="quiet" role="status">{providers.notice}</small>}
+        {incoming?.providerId && providers && !ids.some((id) => id === incoming.providerId) &&
+          <small className="quiet">Провайдер исходной сессии ({incoming.providerId}) пока недоступен для ревью.</small>}
+      </>}
       <div className="branch-fields">
-        <ReviewPicker kind="model" label="Модель Codex" value={model?.model ?? ""}
+        <ReviewPicker kind="model" label={api.reviewProviders ? "Модель" : "Модель Codex"} value={model?.model ?? ""}
           options={models.length ? models.map((item) => ({ value: item.model, label: item.displayName || item.model }))
-            : [{ value: "", label: catalogError ? "Из настроек Codex" : "Загружаем модели…" }]}
+            : [{ value: "", label: canUseBbDefaults ? bbDefaults?.model || "Из настроек bb" : catalogError ? canUseCodexDefaults ? "Из настроек Codex" : "Модели недоступны" : "Загружаем модели…" }]}
           disabled={busy || !model} onChange={(id) => { setModelId(id); setEffortChoice(""); }} />
         <ReviewPicker kind="effort" label="Уровень рассуждения" value={effort ?? ""}
           options={levels.length ? levels.map((value) => ({ value, label: value }))
-            : [{ value: "", label: model ? "Задаёт модель" : catalogError ? "Из настроек Codex" : "Загружаем уровни…" }]}
+            : [{ value: "", label: model ? "Задаёт модель" : canUseBbDefaults ? bbDefaults?.effort || "Из настроек bb" : catalogError ? canUseCodexDefaults ? "Из настроек Codex" : "Уровни недоступны" : "Загружаем уровни…" }]}
           disabled={busy || !levels.length} onChange={setEffortChoice} />
       </div>
-      {catalogError && <div className="form-actions"><small className="quiet" role="status">Список моделей недоступен. Можно создать сессию с настройками Codex.</small>
+      {api.reviewProviders && defaults?.model && (defaults.provider ?? "codex") === provider && !modelId && models.length > 0 && !importedModel &&
+        <small className="quiet">Модели {defaults.model} нет среди доступных в bb. Выберите доступную модель.</small>}
+      {catalogError && <div className="form-actions"><small className="quiet" role="status">{canUseCodexDefaults ? "Список моделей недоступен. Можно создать сессию с настройками Codex." : canUseBbDefaults ? `${catalogError} Можно создать сессию с настройками bb.` : catalogError}</small>
         <button type="button" className="button" title={catalogError} onClick={() => {
-          setCatalogError("");
+          setCatalog(undefined);
           retryCatalog((value) => value + 1);
         }}>Загрузить модели ещё раз</button></div>}
       <ReviewTaskFields task={task} instruction={taskIsInstruction} disabled={busy} onTask={setTask} onInstruction={setTaskIsInstruction} />
+      {api.reviewProviders && taskIsInstruction && <small className="quiet">ТЗ по инструкции получает Codex. Если Codex недоступен, вставьте текст ТЗ.</small>}
       {mode !== "commits" && <label><span className="field-caption">Команда проверки <small>необязательно</small></span>
         <input value={checkCommand} onChange={(event) => setCheckCommand(event.target.value)} maxLength={800}
           placeholder="Например, npm test" spellCheck={false} disabled={busy} />
       </label>}
       <div className="form-actions">
-        <button className="button primary" type="submit" disabled={!canCreate}>{catalogError ? "Создать с настройками Codex" : "Создать сессию ревью"}</button>
+        <button className="button primary" type="submit" disabled={!canCreate}>{catalogError && canUseCodexDefaults ? "Создать с настройками Codex" : "Создать сессию ревью"}</button>
         <button className="button" type="button" disabled={busy || refreshing || (!branches && !error)} onClick={() => void refreshBranches()}>{refreshing ? "Обновляем ветки…" : "Обновить ветки с сервера"}</button>
         <button className="button" type="button" onClick={onCancel}>Отмена</button>
       </div>

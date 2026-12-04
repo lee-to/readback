@@ -4,10 +4,11 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { cliCommand, defineCli, defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { bbReview } from "./bb-review";
 
 const request = z.object({
   command: z.enum([
-    "desktop", "linked_review", "review_activity", "review_models", "agent_status", "engine_version", "add_project", "select_project", "project_branches",
+    "desktop", "linked_review", "review_activity", "review_models", "bb_review_catalog", "bb_review_models", "agent_status", "engine_version", "add_project", "select_project", "project_branches",
     "create_review", "run_review", "find_more_issues", "focus_review", "prepare_findings", "decide_finding", "check_selection", "save_feedback", "answer_question", "update_review_task", "review_action", "delete_review", "overhead", "retry_overhead", "set_overhead_paused",
   ]),
   args: z.record(z.string(), z.unknown()),
@@ -43,12 +44,13 @@ function nativePath() {
 }
 
 export default function plugin(bb: BbPluginApi) {
+  const worker = bbReview(bb);
   const children = new Set<ChildProcessWithoutNullStreams>();
   const jobs = new Map<string, { reply?: Finished; finished?: number }>();
 
-  function childOutput(command: string, args: string[], input: string, timeout: number, signal?: AbortSignal) {
+  function childOutput(command: string, args: string[], input: string, timeout: number, signal?: AbortSignal, env?: NodeJS.ProcessEnv) {
     return new Promise<{ code: number | null; stdout: string }>((resolve, reject) => {
-      const child = spawn(command, args, { stdio: "pipe", signal });
+      const child = spawn(command, args, { stdio: "pipe", signal, env });
       children.add(child);
       let size = 0;
       const chunks: Buffer[] = [];
@@ -83,13 +85,26 @@ export default function plugin(bb: BbPluginApi) {
     if (input.command === "focus_review" && input.args.recheck !== true && input.args.clarify !== true) {
       return { status: "error", error: "Откройте обсуждение в сессии." };
     }
+    try {
+      if (input.command === "bb_review_catalog" || input.command === "bb_review_models") {
+        const { project, threadId } = z.object({ project: z.string(), threadId: z.string().optional() }).parse(input.args);
+        const data = input.command === "bb_review_catalog" ? await worker.catalog(project, threadId)
+          : await worker.models(project, z.string().parse(input.args.provider), threadId);
+        return { status: "done", data };
+      }
+    } catch (error) {
+      return { status: "error", error: error instanceof Error ? error.message : String(error) };
+    }
     const binary = nativePath();
     if (!binary) return { status: "error", error: `Движок Readback для ${process.platform}/${process.arch} не найден. Установите полный архив плагина.` };
     const payload = JSON.stringify(input);
     if (Buffer.byteLength(payload) > 128 * 1024) return { status: "error", error: "Запрос Readback слишком большой." };
     try {
       const timeout = signal ? 25_000 : (input.command === "run_review" ? 70 : 11) * 60_000;
-      const { code, stdout } = await childOutput(binary, ["--bb-bridge"], payload, timeout, signal);
+      const port = await worker.port;
+      const { code, stdout } = await childOutput(binary, ["--bb-bridge"], payload, timeout, signal, {
+        ...process.env, READBACK_BB_REVIEW: "1", READBACK_BB_WORKER_PORT: port ? String(port) : "", READBACK_BB_WORKER_KEY: worker.key,
+      });
       if (code !== 0) return { status: "error", error: "Локальный процесс Readback завершился с ошибкой." };
       const result = z.discriminatedUnion("ok", [
         z.object({ ok: z.literal(true), data: z.json() }),
@@ -198,8 +213,9 @@ export default function plugin(bb: BbPluginApi) {
       });
     },
   });
-  bb.onDispose(() => {
+  bb.onDispose(async () => {
     for (const child of children) child.kill();
     jobs.clear();
+    await worker.dispose();
   });
 }

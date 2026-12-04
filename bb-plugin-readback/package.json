@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-readback",
-  "version": "0.1.49",
+  "version": "0.1.52",
   "type": "module",
   "engines": {
     "bb": ">=0.50",
@@ -8,7 +8,7 @@
   },
   "bb": {
     "name": "Readback",
-    "description": "Сверяйте изменения агента с ТЗ, разбирайте решения и проверяйте, что покрывают тесты.",
+    "description": "Сверяйте изменения с ТЗ, разбирайте решения и покрытие тестами с провайдерами из bb.",
     "branding": {
       "icon": "./assets/icon.svg",
       "logo": {
@@ -39,7 +39,7 @@
   "keywords": [
     "bb-plugin",
     "code-review",
-    "codex",
+    "agent-review",
     "test-coverage"
   ],
   "bbMarketplace": {

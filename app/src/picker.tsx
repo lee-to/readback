@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState } from "react";
 export type PickerOption = { value: string; label: string; hint?: string };
 
 export function ReviewPicker({ label, options, value, kind, disabled = false, placeholder, onChange, onRefresh, refreshing }: {
-  label: string; options: PickerOption[]; value: string; kind: "branch" | "version" | "model" | "effort" | "requirement" | "project";
+  label: string; options: PickerOption[]; value: string; kind: "branch" | "version" | "provider" | "model" | "effort" | "requirement" | "project";
   disabled?: boolean; placeholder?: string; onChange: (value: string) => void; onRefresh?: () => void; refreshing?: boolean;
 }) {
   const id = useId();
@@ -68,7 +68,7 @@ export function ReviewPicker({ label, options, value, kind, disabled = false, pl
         <input autoFocus autoComplete="off" spellCheck={false} role="combobox" aria-label={`Поиск · ${label}`}
           aria-autocomplete="list" aria-expanded="true" aria-controls={id + "-list"}
           aria-activedescendant={matches.length ? id + "-option-" + active : undefined}
-          placeholder={{ project: "Найти проект…", requirement: "Найти требование…", branch: "Найти ветку…", version: "Найти версию…", model: "Найти модель…", effort: "Найти уровень…" }[kind]} value={search} onChange={(e) => { setSearch(e.target.value); setActive(0); }}
+          placeholder={{ project: "Найти проект…", requirement: "Найти требование…", branch: "Найти ветку…", version: "Найти версию…", provider: "Найти провайдера…", model: "Найти модель…", effort: "Найти уровень…" }[kind]} value={search} onChange={(e) => { setSearch(e.target.value); setActive(0); }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return;
             if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeMenu(); }
@@ -91,7 +91,7 @@ export function ReviewPicker({ label, options, value, kind, disabled = false, pl
           {option.hint && <small>{option.hint}</small>}
         </li>)}
       </ul>
-      {!matches.length && <p role="status" className="quiet">{{ project: "Проекты не найдены", requirement: "Требования не найдены", branch: "Локальных совпадений нет", version: "Версии не найдены", model: "Модели не найдены", effort: "Уровни не найдены" }[kind]}
+      {!matches.length && <p role="status" className="quiet">{{ project: "Проекты не найдены", requirement: "Требования не найдены", branch: "Локальных совпадений нет", version: "Версии не найдены", provider: "Провайдеры не найдены", model: "Модели не найдены", effort: "Уровни не найдены" }[kind]}
         {onRefresh && <button type="button" className="button" disabled={refreshing} onMouseDown={(e) => e.preventDefault()} onClick={onRefresh}>
           {refreshing ? "Обновляем…" : "Обновить с сервера"}
         </button>}</p>}
