@@ -1,0 +1,143 @@
+name: Readback engines
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: '1.95.0'
+  ENGINE_MANIFEST: app/src-tauri/Cargo.toml
+
+jobs:
+  engine:
+    name: ${{ matrix.engine }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            engine: darwin-x64
+            executable: readback
+          - os: macos-15
+            target: aarch64-apple-darwin
+            engine: darwin-arm64
+            executable: readback
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            engine: linux-x64
+            executable: readback
+          - os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            engine: linux-arm64
+            executable: readback
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+            engine: win32-x64
+            executable: readback.exe
+    env:
+      RUST_TARGET: ${{ matrix.target }}
+      ENGINE_ARTIFACT: ${{ matrix.engine }}
+      ENGINE_EXECUTABLE: ${{ matrix.executable }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Rust and target
+        shell: bash
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal --target "$RUST_TARGET"
+      - name: Build and test the engine
+        shell: bash
+        run: |
+          toolchain_home="${USERPROFILE:-$HOME}"
+          export CARGO_ENCODED_RUSTFLAGS
+          CARGO_ENCODED_RUSTFLAGS=$(printf '%s\037%s' \
+            "--remap-path-prefix=$GITHUB_WORKSPACE=/build/readback" \
+            "--remap-path-prefix=$toolchain_home=/build/toolchain")
+          if [ "$RUNNER_OS" = Windows ]; then
+            CARGO_ENCODED_RUSTFLAGS+=$(printf '\037%s\037%s' -C target-feature=+crt-static)
+          fi
+          cargo +"$RUST_VERSION" test --manifest-path "$ENGINE_MANIFEST" --target "$RUST_TARGET" --no-default-features --locked
+          cargo +"$RUST_VERSION" build --manifest-path "$ENGINE_MANIFEST" --target "$RUST_TARGET" --no-default-features --locked --release
+          mkdir -p engine-artifact
+          cp "app/src-tauri/target/$RUST_TARGET/release/$ENGINE_EXECUTABLE" "engine-artifact/$ENGINE_EXECUTABLE"
+          if [ "$RUNNER_OS" = macOS ]; then
+            codesign --force --sign - "engine-artifact/$ENGINE_EXECUTABLE"
+            codesign --verify --strict "engine-artifact/$ENGINE_EXECUTABLE"
+          fi
+      - name: Launch the engine
+        shell: bash
+        run: |
+          node <<'JS'
+          const assert = require('node:assert/strict');
+          const { spawnSync } = require('node:child_process');
+          const { existsSync, mkdtempSync, rmSync } = require('node:fs');
+          const { tmpdir } = require('node:os');
+          const { join, resolve } = require('node:path');
+          const temporary = mkdtempSync(join(tmpdir(), 'readback-ci-'));
+          const env = { ...process.env };
+          const windows = process.platform === 'win32';
+          if (windows) {
+            delete env.READBACK_DATA_DIR;
+            env.LOCALAPPDATA = temporary;
+          } else {
+            env.READBACK_DATA_DIR = temporary;
+          }
+          const run = (command) => {
+            const result = spawnSync(resolve('engine-artifact', env.ENGINE_EXECUTABLE), ['--bb-bridge'], {
+              input: JSON.stringify({ command, args: {} }),
+              encoding: 'utf8', env, timeout: 10000,
+            });
+            assert.equal(result.status, 0, String(result.error || result.stderr));
+            const output = JSON.parse(result.stdout);
+            assert.equal(output.ok, true, output.error);
+            return output.data;
+          };
+          try {
+            assert.equal(run('engine_version'), require('./bb-plugin-readback/package.json').version);
+            assert.deepEqual(run('desktop').reviews, []);
+            const data = windows ? join(temporary, 'dev.readback.desktop') : temporary;
+            assert.equal(existsSync(join(data, 'readback.sqlite3')), true);
+          } finally {
+            rmSync(temporary, { recursive: true, force: true });
+          }
+          JS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.engine }}
+          path: engine-artifact/${{ matrix.executable }}
+          if-no-files-found: error
+
+  plugin:
+    name: Package the bb plugin
+    needs: engine
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            app/package-lock.json
+            bb-plugin-readback/package-lock.json
+      - run: npm --prefix app ci
+      - run: npm --prefix bb-plugin-readback ci
+      - run: npm --prefix bb-plugin-readback run check
+      - uses: actions/download-artifact@v4
+        with:
+          path: engines
+      - run: sh scripts/package-bb.sh engines artifacts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: readback-bb
+          path: artifacts/Readback-bb-*.zip
+          if-no-files-found: error

@@ -1,0 +1,91 @@
+/* bb resolves its theme tokens on the plugin surface, including custom themes. */
+.readback-bb .readback-frame {
+  font-family: inherit;
+  font-size: var(--text-sm, inherit);
+  color-scheme: inherit;
+  --rb-text: var(--foreground);
+  --rb-quiet: var(--muted-foreground);
+  --rb-muted: var(--subtle-foreground);
+  --rb-border: var(--border);
+  --rb-panel: var(--card);
+  --rb-main: var(--background);
+  --rb-control: var(--secondary);
+  --rb-selected: var(--surface-selected);
+  --rb-accent: var(--accent-foreground);
+  --rb-warn: var(--warning-text);
+  --rb-success: var(--success-foreground);
+  --rb-focus: var(--ring);
+  --rb-toolbar: var(--sidebar);
+  --rb-line: var(--border);
+  --rb-offline: var(--muted-foreground);
+  --rb-input-border: var(--input);
+  --rb-hover: var(--state-hover);
+  --rb-primary-ink: var(--primary-foreground);
+  --rb-primary: var(--primary);
+  --rb-selection-border: var(--surface-selected-border);
+  --rb-wash: var(--surface-recessed-soft-solid);
+  --rb-subtle-fill: var(--surface-recessed);
+  --rb-warning-line: var(--warning);
+  --rb-warning-fill: var(--surface-attention);
+  --rb-warning-ink: var(--warning-text);
+  --rb-strong: var(--foreground);
+  --rb-card-fill: var(--card);
+  --rb-field: var(--background);
+  --rb-danger: var(--destructive-text);
+  --rb-danger-fill: var(--surface-destructive);
+  --rb-recessed: var(--surface-recessed-solid);
+  --rb-node: var(--card);
+  --rb-node-active: var(--surface-selected);
+  --rb-edge: var(--muted-foreground);
+  --rb-label-fill: var(--card);
+  --rb-grid: var(--border);
+  --rb-mono: var(--font-mono);
+}
+
+.readback-bb { flex: 1; min-height: 0; overflow: auto; }
+.readback-bb > div, .readback-bb .app-shell { height: 100%; }
+
+.readback-bb .sidebar { background: var(--sidebar); color: var(--sidebar-foreground); }
+.readback-bb .toolbar { color: var(--sidebar-foreground); }
+.readback-bb .button { border-radius: var(--radius); }
+.readback-bb .button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--primary) 90%, var(--primary-foreground)); }
+.readback-bb .session-menu > div { box-shadow: var(--shadow-md); background: var(--popover); color: var(--popover-foreground); }
+
+/* React Flow supplies its own dark defaults for the canvas and controls. */
+.readback-bb .flow-frame .react-flow {
+  color-scheme: inherit;
+  --xy-background-color: var(--rb-recessed);
+  --xy-controls-button-background-color: var(--rb-panel);
+  --xy-controls-button-background-color-hover: var(--rb-control);
+  --xy-controls-button-color: var(--rb-text);
+  --xy-controls-button-color-hover: var(--rb-text);
+  --xy-controls-button-border-color: var(--rb-border);
+  --xy-handle-background-color: var(--rb-edge);
+  --xy-handle-border-color: var(--rb-panel);
+  --xy-attribution-background-color: var(--rb-panel);
+  --xy-node-boxshadow-selected: 0 0 0 1px var(--rb-focus);
+}
+.readback-bb .react-flow__attribution a { color: var(--rb-quiet); }
+
+.readback-bb .readback-draft { min-height: 100%; background: var(--background); color: var(--foreground); }
+.readback-bb .readback-composer { padding: clamp(1.35rem, 2.8vw, 2.7rem); padding-block-end: var(--rb-end-space); }
+.readback-bb .readback-handoff .form-actions { padding-block-end: max(var(--rb-end-space), env(safe-area-inset-bottom)); }
+
+.readback-thread-panel {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100%;
+  overflow: hidden;
+}
+.readback-thread-panel .thread-panel-header {
+  display: flex;
+  justify-content: flex-end;
+  padding: .55rem .85rem;
+  border-bottom: 1px solid var(--border);
+}
+.thread-panel-header .button { display: inline-flex; align-items: center; gap: .4rem; }
+.readback-thread-panel > .thread-panel-content { display: flex; height: auto; min-width: 0; min-height: 0; }
+.thread-panel-content > .readback-frame { width: 100%; overflow: auto; }
+.readback-thread-panel .app-top > .toolbar, .readback-thread-panel .workspace > .sidebar { display: none; }
+.readback-thread-panel .app-shell .workspace { display: block; }
+.readback-thread-panel .workspace > :is(.main-panel, .inspector) { position: static; min-height: 0; }
