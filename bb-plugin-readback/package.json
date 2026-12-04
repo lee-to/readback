@@ -18,23 +18,11 @@
         "mark": "./assets/icon.svg"
       }
     },
-    "server": "./server.ts",
-    "app": "./app.tsx",
+    "server": "./server.js",
+    "app": "./app.js",
     "skills": [
       "skills"
     ]
-  },
-  "scripts": {
-    "check": "tsc --noEmit"
-  },
-  "dependencies": {
-    "zod": "^4.6.5"
-  },
-  "devDependencies": {
-    "@get-bb/plugin-sdk": "0.6.157",
-    "@types/node": "^22.0.0",
-    "@types/react": "^19.0.0",
-    "typescript": "^5.9.0"
   },
   "keywords": [
     "bb-plugin",
