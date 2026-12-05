@@ -37,11 +37,11 @@ pub trait ReviewAgent {
 }
 
 pub fn connect<'a>(cwd: &Path, review: &Review, profile: Option<&ReviewProfile>, check: Option<&'a dyn Fn() -> Result<()>>) -> Result<Box<dyn ReviewAgent + 'a>> {
-    if let Some(profile) = profile.filter(|p| p.provider.is_some()) {
-        if env::var_os("READBACK_BB_REVIEW").is_none() {
-            return Err("Продолжите это ревью в bb, где был выбран провайдер.".into());
-        }
+    if env::var_os("READBACK_BB_REVIEW").is_some() {
         return Ok(Box::new(crate::bb_worker::Worker::new(review, profile, check)));
+    }
+    if profile.is_some_and(|profile| profile.provider.is_some()) {
+        return Err("Продолжите это ревью в bb, где был выбран провайдер.".into());
     }
     let mut codex = Codex::start_with_check(cwd, false, check)?;
     codex.profile = profile.cloned();

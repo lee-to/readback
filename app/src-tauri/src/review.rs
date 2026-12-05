@@ -331,6 +331,8 @@ pub struct AdditionalFindings {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct AdditionalReview {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<ReviewProfile>,
     pub findings: Vec<AdditionalFinding>,
     pub added: usize,
     pub unverified: usize,
@@ -606,10 +608,38 @@ fn decode(db: &Connection, value: &str) -> Result<Review> {
     Ok(review)
 }
 
-pub fn delete(db: &Connection, id: &str) -> Result<()> {
-    db.execute("DELETE FROM reviews WHERE id = ?1", [id])
-        .map_err(|error| error.to_string())?;
+fn execution_key(id: &str, in_bb: bool) -> String {
+    let mode = if in_bb { "bb" } else { "desktop" };
+    format!("review_execution:{mode}:{id}")
+}
+
+pub fn execution_profile(db: &Connection, review: &Review, fallback: Option<&ReviewProfile>) -> Result<Option<ReviewProfile>> {
+    let in_bb = std::env::var_os("READBACK_BB_REVIEW").is_some();
+    let value: Option<String> = db.query_row("SELECT value FROM preferences WHERE key=?1",
+        [execution_key(&review.id, in_bb)], |row| row.get(0)).optional().map_err(|error| error.to_string())?;
+    match value {
+        Some(value) => serde_json::from_str(&value).map_err(|error| error.to_string()),
+        None => Ok(fallback.or(review.profile.as_ref()).cloned()),
+    }
+}
+
+pub fn set_execution_profile(db: &Connection, id: &str, profile: &Option<ReviewProfile>) -> Result<()> {
+    let key = execution_key(id, std::env::var_os("READBACK_BB_REVIEW").is_some());
+    let value = serde_json::to_string(profile).map_err(|error| error.to_string())?;
+    let changed = db.execute(
+        "INSERT INTO preferences SELECT ?2, ?3 FROM reviews WHERE id=?1
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![id, key, value],
+    ).map_err(|error| error.to_string())?;
+    if changed == 0 { return Err("Сессия ревью не найдена.".into()); }
     Ok(())
+}
+
+pub fn delete(db: &Connection, id: &str) -> Result<()> {
+    let tx = db.unchecked_transaction().map_err(|error| error.to_string())?;
+    tx.execute("DELETE FROM reviews WHERE id=?1", [id]).map_err(|error| error.to_string())?;
+    tx.execute("DELETE FROM preferences WHERE key IN (?1, ?2)", params![execution_key(id, true), execution_key(id, false)])
+        .map_err(|error| error.to_string())?;
+    tx.commit().map_err(|error| error.to_string())
 }
 
 pub fn list(db: &Connection) -> Result<Vec<Review>> {

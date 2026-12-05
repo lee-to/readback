@@ -102,6 +102,7 @@ struct CarriedAnswer {
 #[derive(Deserialize)]
 struct Checkpoint {
     profile: Option<ReviewProfile>,
+    stage_profiles: Option<[Option<ReviewProfile>; 2]>,
     first: String,
     intent: Intent,
     mapped: Option<(String, (Report, Vec<Dependency>))>,
@@ -121,6 +122,8 @@ pub struct Layers {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<crate::quality::Quality>,
     pub threads: [String; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_profiles: Option<[Option<ReviewProfile>; 3]>,
     pub intent: Vec<IntentItem>,
     pub dependencies: Vec<Dependency>,
     pub risks: Vec<Risk>,
@@ -395,16 +398,16 @@ pub fn run(
     let brief =
         json!({"task":review.task,"prior_requirement_ids":prior_ids,"engineer_answers":answers});
     let checkpoint_context = json!({"engine":env!("CARGO_PKG_VERSION"),"brief":brief,"snapshot":tree,
-        "base":review.base,"worktree":review.worktree,"requested_profile":review.profile,
+        "base":review.base,"worktree":review.worktree,
         "previous_revision":prior.map(|r| &r.id),"discussions":discussions}).to_string();
     let checkpoint: Option<String> = db.query_row(
-        "SELECT document FROM review_checkpoints WHERE review=?1 AND context=?2",
+        "SELECT document FROM review_checkpoints WHERE review=?1 AND json_remove(context, '$.requested_profile')=?2",
         params![review.id, checkpoint_context], |row| row.get(0),
     ).optional().map_err(|error| format!("Не удалось прочитать сохранённый этап ревью. {error}"))?;
     let mut profile = review.profile.clone();
-    let (first, intent, mapped) = if let Some(saved) = checkpoint.and_then(|document| serde_json::from_str::<Checkpoint>(&document).ok()) {
-        profile = saved.profile;
-        (saved.first, saved.intent, saved.mapped)
+    let (first, intent, mapped, [first_profile, mut second_profile]) = if let Some(saved) = checkpoint.and_then(|document| serde_json::from_str::<Checkpoint>(&document).ok()) {
+        let profiles = saved.stage_profiles.unwrap_or_else(|| [saved.profile.clone(), saved.profile]);
+        (saved.first, saved.intent, saved.mapped, profiles)
     } else {
         let (first, intent) = pass(
             &mut profile,
@@ -422,8 +425,8 @@ pub fn run(
                 Ok(intent)
             },
         )?;
-        save_checkpoint(db, &review.id, &checkpoint_context, json!({"first":first,"intent":intent,"profile":profile}))?;
-        (first, intent, None)
+        save_checkpoint(db, &review.id, &checkpoint_context, json!({"first":first,"intent":intent,"stage_profiles":[profile,null]}))?;
+        (first, intent, None, [profile.clone(), None])
     };
     let ids: HashSet<_> = intent.items.iter().map(|item| item.id.as_str()).collect();
     let history: Vec<_> = prior
@@ -496,8 +499,9 @@ pub fn run(
             Ok((report, dependencies))
         },
         )?;
+        second_profile = profile.clone();
         save_checkpoint(db, &review.id, &checkpoint_context,
-            json!({"first":first,"intent":intent,"mapped":mapped,"profile":profile}))?;
+            json!({"first":first,"intent":intent,"mapped":mapped,"stage_profiles":[first_profile,second_profile]}))?;
         mapped
     };
     let context = json!({"task":review.task,"intent":intent,"base":review.base,"snapshot":tree,"previous_snapshot":prior.map(|r| &r.tree),
@@ -525,6 +529,7 @@ pub fn run(
     let mut layers = Layers {
         quality: None,
         threads: [first, second, String::new()],
+        stage_profiles: None,
         intent: intent.items,
         dependencies,
         risks: vec![],
@@ -580,5 +585,8 @@ pub fn run(
         },
     )?;
     layers.threads[2] = third;
+    if first_profile != profile || second_profile != profile {
+        layers.stage_profiles = Some([first_profile, second_profile, profile.clone()]);
+    }
     Ok((report, layers, profile))
 }

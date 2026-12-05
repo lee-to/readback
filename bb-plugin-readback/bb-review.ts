@@ -7,8 +7,8 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
 const execution = z.object({
-  provider: z.string().min(1).max(128).regex(/^\S+$/),
-  model: z.string().trim().max(256),
+  provider: z.string().min(1).max(128).regex(/^\S+$/).nullable(),
+  model: z.string().trim().max(256).nullable(),
   effort: z.string().trim().min(1).max(100).nullable(),
 });
 const engineRequest = execution.extend({
@@ -39,7 +39,7 @@ export function bbReview(bb: BbPluginApi) {
       const thread = await sdk.threads.get({ threadId, include: "environment", signal }).catch(() => null);
       if (thread && "environment" in thread && thread.environment?.hostId === hostId && thread.environment.path &&
           await matchesPath(thread.environment.path) && projects.some((project) => project.id === thread.projectId && project.kind !== "personal")) {
-        return { hostId, path, projectId: thread.projectId };
+        return { hostId, path, projectId: thread.projectId, originThreadId: thread.id, originProviderId: thread.providerId };
       }
     }
     const matches = (await Promise.all(projects.map(async (project) => {
@@ -50,7 +50,7 @@ export function bbReview(bb: BbPluginApi) {
       return null;
     }))).filter((id) => id !== null);
     if (matches.length > 1) throw new Error("Эта папка добавлена в несколько проектов bb. Откройте Readback из сессии нужного проекта.");
-    return { hostId, path, projectId: matches[0] };
+    return { hostId, path, projectId: matches[0], originThreadId: undefined, originProviderId: undefined };
   }
 
   async function catalog(repository: string, threadId?: string) {
@@ -70,7 +70,7 @@ export function bbReview(bb: BbPluginApi) {
   }
 
   async function review(request: z.infer<typeof engineRequest>, signal: AbortSignal) {
-    const [{ hostId, path, projectId: existing }, worktree] = await Promise.all([
+    const [{ hostId, path, projectId: existing, originThreadId, originProviderId }, worktree] = await Promise.all([
       localProject(request.repository, request.threadId, signal), realpath(request.worktree),
     ]);
     signal.throwIfAborted();
@@ -85,11 +85,15 @@ export function bbReview(bb: BbPluginApi) {
       }
       projectId = await pending;
     }
+    const defaults = !request.provider && originThreadId
+      ? await sdk.threads.defaultExecutionOptions({ threadId: originThreadId, signal }).catch(() => null)
+      : null;
     signal.throwIfAborted();
     const thread = await sdk.threads.spawn({
       projectId,
       environment: { type: "host", hostId, workspace: { type: "unmanaged", path: worktree } },
-      providerId: request.provider, model: request.model || undefined, reasoningLevel: request.effort ?? undefined,
+      providerId: request.provider ?? originProviderId ?? undefined, model: request.model || defaults?.model || undefined,
+      reasoningLevel: request.effort ?? defaults?.reasoningLevel ?? undefined,
       visibility: "hidden", title: "Проверка Readback", prompt: request.prompt,
     });
     const threadId = thread.id;

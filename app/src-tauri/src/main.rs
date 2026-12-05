@@ -87,6 +87,8 @@ enum Request {
     RunReview {
         id: String,
     },
+    ReviewExecution { id: String },
+    UpdateReviewExecution { id: String, profile: Option<review::ReviewProfile> },
     UpdateReviewTask { id: String, task: String, #[serde(default, rename = "taskIsInstruction")] task_is_instruction: bool },
     FindMoreIssues {
         id: String,
@@ -132,6 +134,10 @@ fn dispatch(data: &Path, request: Request, progress: impl Fn(&str, &str)) -> Res
         serde_json::to_value(value).map_err(|error| error.to_string())
     }
 
+    if env::var_os("READBACK_BB_REVIEW").is_some()
+        && matches!(request, Request::AgentStatus {} | Request::ReviewModels { .. } | Request::OpenCodexTask { .. }) {
+        return Err("Это действие доступно в автономном Readback. В bb используйте каталог провайдеров и сессии bb.".into());
+    }
     if matches!(request, Request::AgentStatus {}) {
         return output(agent::codex_available());
     }
@@ -201,6 +207,16 @@ fn dispatch(data: &Path, request: Request, progress: impl Fn(&str, &str)) -> Res
         Request::RunReview { id } => activity::track(&db, &id, "Подготавливаем ревью", |stage| {
             output(run_review(data, &db, &id, |message| { stage(message); progress(&id, message); })?)
         }),
+        Request::ReviewExecution { id } => {
+            let review = review::load(&db, &id)?;
+            output(review::execution_profile(&db, &review, None)?)
+        }
+        Request::UpdateReviewExecution { id, profile } => {
+            let review = review::load(&db, &id)?;
+            if let Some(profile) = &profile { validate_profile(&review.repository, profile)?; }
+            review::set_execution_profile(&db, &id, &profile)?;
+            output(profile)
+        }
         Request::FindMoreIssues { id, revision } => activity::track(&db, &id, "Ищем дополнительные проблемы", |stage| {
             let mut review = review::load(&db, &id)?;
             find_more_issues(data, &db, &mut review, &revision, |message| { stage(message); progress(&id, message); })?;
@@ -395,6 +411,30 @@ fn save_feedback(review: &mut Review, feedback: FeedbackInput) -> Result<bool> {
     Ok(true)
 }
 
+fn validate_profile(repository: &Path, profile: &review::ReviewProfile) -> Result<()> {
+    if env::var_os("READBACK_BB_REVIEW").is_some() {
+        let invalid_provider = profile.provider.as_deref().is_some_and(|id| {
+            id.is_empty() || id.len() > 128 || id.chars().any(|character| character.is_whitespace() || character.is_control())
+        });
+        if invalid_provider || profile.model.len() > 256 || profile.effort.as_deref().is_some_and(|level| level.is_empty() || level.len() > 100) {
+            return Err("Проверьте провайдера, модель и уровень рассуждения.".into());
+        }
+        return Ok(());
+    }
+    if profile.provider.is_some() {
+        return Err("Этот провайдер доступен при запуске ревью из bb.".into());
+    }
+    let catalog = agent::models(repository)?;
+    let model = catalog.iter().find(|m| m.model == profile.model).ok_or("Модель больше недоступна в Codex.")?;
+    let supported = &model.supported_reasoning_efforts;
+    let valid_effort = match &profile.effort {
+        Some(level) => supported.iter().any(|e| e.reasoning_effort == *level),
+        None => supported.is_empty(),
+    };
+    if !valid_effort { return Err("Уровень рассуждения недоступен для выбранной модели.".into()); }
+    Ok(())
+}
+
 fn create_review(data: &Path, db: &Connection, input: ReviewInput) -> Result<Review> {
     let (task, task_instruction) = brief::input(&input.task, input.task_is_instruction)?;
     if input.bb_thread_id.as_ref().is_some_and(|id| id.is_empty() || id.len() > 128 ||
@@ -423,20 +463,7 @@ fn create_review(data: &Path, db: &Connection, input: ReviewInput) -> Result<Rev
         return Err("Команда проверки не читается. Проверьте кавычки.".into());
     }
     let repository = review::find_project(db, &input.project)?;
-    if input.profile.as_ref().is_some_and(|profile| profile.provider.is_some()) {
-        if env::var_os("READBACK_BB_REVIEW").is_none() {
-            return Err("Этот провайдер доступен при запуске ревью из bb.".into());
-        }
-    } else if let Some(profile) = &input.profile {
-        let catalog = agent::models(&repository)?;
-        let model = catalog.iter().find(|m| m.model == profile.model).ok_or("Модель больше недоступна в Codex.")?;
-        let supported = &model.supported_reasoning_efforts;
-        let valid_effort = match &profile.effort {
-            Some(level) => supported.iter().any(|e| e.reasoning_effort == *level),
-            None => supported.is_empty(),
-        };
-        if !valid_effort { return Err("Уровень рассуждения недоступен для выбранной модели.".into()); }
-    }
+    if let Some(profile) = &input.profile { validate_profile(&repository, profile)?; }
     let id = Uuid::new_v4().to_string();
     let mut agent = Workspace::open(&repository, data)?;
     let workspace = agent.setup(
@@ -477,13 +504,14 @@ fn run_review(
     progress: impl Fn(&str),
 ) -> Result<Review> {
     let mut review = review::load(db, id)?;
+    review.profile = review::execution_profile(db, &review, None)?;
     review.error = None;
     review::save(db, &review)?;
     let result = (|| {
         if review.task.is_empty() {
             if let Some(instruction) = &review.task_instruction {
                 progress("Получаем ТЗ по инструкции");
-                review.task = brief::fetch(data, instruction)
+                review.task = brief::fetch(data, &review, instruction)
                     .map_err(|error| format!("Получение ТЗ · {error}"))?;
                 review::save(db, &review)?;
             }
@@ -612,10 +640,9 @@ fn find_more_issues(
         "Сделай независимый дополнительный проход инженерного ревью в режиме чтения. Сначала изучи изменения через git diff <base> <snapshot>. Для чтения файлов используй git show <snapshot>:<path>. Проверь изменённое поведение и затронутых вызывающих: крайние случаи, несовместимые изменения, неподтверждённые сценарии тестов и выход за рамки ТЗ. {scope} {evidence} {criteria} Используй ограничение приёмки из report.acceptance_limit как контекст. {duplicates} Перед выдачей сравни кандидатов между собой, с report, layers, review_notes и additional_review. Повторы исключи из findings, даже если изменились заголовок, формулировка или ссылка на соседнюю строку. Отдельно прочитай skipped_findings. {skipped_rule} Проверяй выводы по коду.\n\nВерни до восьми новых конкретных выводов на русском языке. Для каждого выбери kind: error только для доказанного расхождения с требованием ТЗ, явным уточнением или контрактом, который нарушил данный diff, clarification если подтверждённое кодом поведение нарушает одну из допустимых трактовок требования, risk при условном последствии на достижимом пути с известным требованием или контрактом, recommendation для минимального улучшения внесённого изменения с конкретной пользой для этой задачи. Для clarification опиши в explanation неоднозначность и один конкретный вопрос, который изменит вердикт. Укажи краткий заголовок, условие возникновения и практическое последствие в explanation, а также от одной до трёх ссылок на точные строки текущего снимка в anchors. Для пробела тестов укажи строку непроверенного поведения или существующей проверки. Если новых проблем с доказательствами нет, верни пустой findings. Не меняй файлы, не запускай тесты и не выдавай предположения за находки.\n\n{context}",
         criteria = quality::CRITERIA, scope = review::FINDING_SCOPE, evidence = review::REVIEW_EVIDENCE, duplicates = triage::DUPLICATE_RULE, skipped_rule = triage::SKIPPED_FINDING_RULE
     );
-    progress(if review.profile.as_ref().is_some_and(|p| p.provider.is_some()) {
-        "Запускаем отдельную проверку агента"
-    } else { "Запускаем отдельную проверку Codex" });
-    let mut agent = agent::connect(&review.repository, review, review.profile.as_ref(), None)?;
+    progress("Запускаем отдельную проверку агента");
+    let profile = review::execution_profile(db, review, None)?;
+    let mut agent = agent::connect(&review.repository, review, profile.as_ref(), None)?;
     let thread = agent.open_thread(&review.repository, TurnMode::Read)?;
     let response = agent.review(
         &review.repository, &thread, prompt,
@@ -636,6 +663,7 @@ fn find_more_issues(
     progress("Сверяем ссылки со снимком");
     let revision = review.revisions.last_mut().expect("validated current revision");
     let additional = revision.additional_review.get_or_insert_with(Default::default);
+    additional.profile = agent.profile().cloned();
     additional.added = 0;
     additional.unverified = 0;
     for mut finding in result.findings {

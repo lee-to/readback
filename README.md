@@ -24,7 +24,7 @@ Readback открывается в боковой навигации bb и из 
 
 Для ревью нужны bb 0.50+, Git и хотя бы один провайдер, настроенный в bb. Readback показывает доступных провайдеров, включая Codex, Claude Code, Pi и агентов через ACP, например Antigravity. Из исходного чата подставляются его провайдер, модель и уровень рассуждения, если они доступны.
 
-Установите плагин командой `bb plugin install readback`. ZIP для ручной установки доступен в [GitHub Releases](https://github.com/lee-to/readback/releases/latest). Codex CLI нужен только для получения ТЗ по инструкции, запуска команды в песочнице и работы настольной версии.
+Установите плагин командой `bb plugin install readback`. ZIP для ручной установки доступен в [GitHub Releases](https://github.com/lee-to/readback/releases/latest). В bb выбранный провайдер получает ТЗ по инструкции через свои MCP и проводит ревью. Readback обращается к Codex CLI напрямую только в автономном режиме.
 
 ## Readback в bb
 

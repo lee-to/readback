@@ -6,7 +6,7 @@ import { QualityLinks, QualityReview } from "./quality";
 import { DisclosureSummary, Icon } from "./icons";
 import { ReviewPanel } from "./panel";
 import { ReviewPicker } from "./picker";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { blockResults, overheadResult, scenarioGapSupported, type BlockResults } from "./results";
 import { Trace, traceRows, type DetailTab } from "./trace";
 import { DecisionMap, LayerLinks, type LayerActions } from "./layers";
@@ -17,6 +17,7 @@ import type { ReadbackApi } from "./api";
 import { discussionHandoff, taskPrompt, type ReviewHandoff, type ReviewTask } from "./task";
 import { Sources } from "./sources";
 import { ReviewGuide } from "./guide";
+import { ReviewExecutionDialog } from "./review-execution";
 import { findingPending, findingsTask, findingRows, FindingStatus, FindingTransfer, ReviewIssues, reviewIssues, sourceFinding, testFindingNotes, type FindingListView, type FindingPreparation, type FindingRow } from "./issues";
 import { basename, branchName, EditReviewTask, Projects, ReviewSetup } from "./projects";
 
@@ -36,7 +37,13 @@ function reviewTask(review: Review) {
   return review.task || review.task_instruction || "";
 }
 
-function preparationFailure(error: string, provider?: string) {
+function executionLabel(profile?: ReviewProfile | null) {
+  if (!profile) return "Настройки по умолчанию";
+  const provider = profile.provider && (reviewProviderNames[profile.provider] ?? profile.provider);
+  return [provider, profile.model, profile.effort].filter(Boolean).join(" · ");
+}
+
+function preparationFailure(error: string, inBb: boolean) {
   if (error.startsWith("Получение ТЗ · ")) {
     return { title: "Не удалось получить ТЗ", detail: error.slice("Получение ТЗ · ".length) };
   }
@@ -45,7 +52,7 @@ function preparationFailure(error: string, provider?: string) {
   }
   if (error.startsWith("2/3") || error.startsWith("3/3")) {
     const stage = error.startsWith("2/3") ? "разборе изменений" : "критической проверке";
-    const detail = error.includes("403 Forbidden") ? provider && provider !== "codex"
+    const detail = error.includes("403 Forbidden") ? inBb
       ? "Провайдер ревью отклонил запрос (HTTP 403). Проверьте доступ к выбранному провайдеру в bb и продолжите ревью."
       : "Сервис Codex отклонил запрос (HTTP 403). Проверьте доступ к Codex и продолжите ревью."
       : error.replace(/^[23]\/3 · [^.·]+(?: · |\. )/, "");
@@ -202,10 +209,12 @@ function OverheadComment({ note, onRetry }: {
   </div>;
 }
 
-export function App({ api, onHandoff, onReturnToBb, initialReview, initialReviewId, initialBbThreadId, markSrc = "/readback-mark.png" }: {
+export function App({ api, TaskMarkdown, onHandoff, onReturnToBb, initialReview, initialReviewId, initialBbThreadId, onLinkedReviewMissing, markSrc = "/readback-mark.png" }: {
   markSrc?: string; api: ReadbackApi; initialReview?: IncomingReview; initialReviewId?: string; initialBbThreadId?: string;
+  TaskMarkdown: ComponentType<{ content: string; className?: string }>;
   onHandoff?: (handoff: ReviewHandoff) => Promise<void>;
   onReturnToBb?: (threadId: string) => void;
+  onLinkedReviewMissing?: () => void;
 }) {
   const openingReview = useRef(initialReview);
   const openingReviewId = useRef(initialReviewId);
@@ -218,6 +227,7 @@ export function App({ api, onHandoff, onReturnToBb, initialReview, initialReview
   const [guideKey, setGuideKey] = useState("");
   const [version, setVersion] = useState("");
   const [editingTask, setEditingTask] = useState<string>();
+  const [editingExecution, setEditingExecution] = useState<string>();
   const [sessionQuery, setSessionQuery] = useState<string | null>(null);
   const sessionSwitch = useRef<HTMLButtonElement>(null);
   const [requirementId, setRequirementId] = useState("");
@@ -253,9 +263,9 @@ export function App({ api, onHandoff, onReturnToBb, initialReview, initialReview
         const linked = state.reviews.find((item) => item.id === openingReviewId.current);
         if (linked) {
           setRoute({ view: "project", project: linked.repository, review: linked.id });
-        } else if (openingReviewId.current) {
-          setError("Связанное ревью недоступно.");
-          setRoute({ view: "projects" });
+        } else if (openingReviewId.current && onLinkedReviewMissing) {
+          onLinkedReviewMissing();
+          return;
         } else if (state.last_project && state.projects.includes(state.last_project)) {
           setRoute({ view: "project", project: state.last_project,
             review: selectedReview(state.last_project, state.reviews, state.activity ?? {}) });
@@ -333,6 +343,7 @@ export function App({ api, onHandoff, onReturnToBb, initialReview, initialReview
   const latest = review?.revisions.at(-1);
   const revision = review?.revisions.find((item) => item.id === version) ?? latest;
   const profile = revision ? revision.profile : review?.profile;
+  const stageProfiles = revision?.layers?.stage_profiles;
   const issues = review && revision ? reviewIssues(review, revision) : undefined;
   const overhead = useOverhead(api, !route.createReview && route.view === "project" ? review?.id : undefined, revision?.id, review?.feedback.length);
   const rows = review && revision && issues ? findingRows(review, revision, issues, overhead.notes) : [];
@@ -359,7 +370,7 @@ export function App({ api, onHandoff, onReturnToBb, initialReview, initialReview
   const historical = Boolean(revision && revision.id !== latest?.id);
   const formVisible = Boolean(route.createReview);
   const bbThreadId = formVisible ? undefined : (review?.id === initialReviewId ? initialBbThreadId : undefined) ?? review?.bb_thread_id;
-  const prepFailure = review?.error && !formVisible && !running && preparationFailure(review.error, review.profile?.provider);
+  const prepFailure = review?.error && !formVisible && !running && preparationFailure(review.error, Boolean(api.reviewProviders));
   useLayoutEffect(() => {
     if (workspaceRef.current) workspaceRef.current.scrollTop = 0;
   }, [route.project, route.review, formVisible, revision?.id]);
@@ -436,6 +447,7 @@ export function App({ api, onHandoff, onReturnToBb, initialReview, initialReview
   function resetReviewSelection() {
     setGuideKey("");
     setEditingTask(undefined);
+    setEditingExecution(undefined);
     setSessionQuery(null);
     setVersion("");
     setRequirementId("");
@@ -716,10 +728,15 @@ export function App({ api, onHandoff, onReturnToBb, initialReview, initialReview
       ? "Вместе с историей ревью будет удалён Worktree и его незакоммиченные правки."
       : "Будет удалена история ревью. Локальная папка проекта сохранится.";
     try {
-      if (!await api.confirmDelete(`Удалить «${reviewTask(review).split("\n")[0]}»? ${removal}`)) return;
+      if (!await api.confirmDelete(`Удалить «${reviewTask(review).split("\n")[0].replace(/^ {0,3}#{1,6}\s+/, "")}»? ${removal}`)) return;
       resetReviewSelection();
       await perform("Удаляем сессию ревью", async () => {
         await api.invoke("delete_review", { id: review.id });
+        if (onLinkedReviewMissing && (openingReviewId.current === review.id ||
+            (openingReview.current && openingReview.current.threadId === review.bb_thread_id))) {
+          onLinkedReviewMissing();
+          return;
+        }
         setReviews((items) => items.filter((item) => item.id !== review.id));
         setRoute((previous) => previous.review !== review.id ? previous : {
           ...previous, review: projectReviews.find((item) => item.id !== review.id)?.id,
@@ -768,7 +785,7 @@ export function App({ api, onHandoff, onReturnToBb, initialReview, initialReview
                 <Icon name="history" />Все сессии <small>{projectReviews.length}</small><Icon name="chevron" />
               </button>
               {!choosingSession && <div className="current-session">
-                <small>Текущая сессия</small><strong title={reviewTask(review).split("\n")[0]}>{reviewTask(review).split("\n")[0]}</strong>
+                <small>Текущая сессия</small><strong title={reviewTask(review).split("\n")[0].replace(/^ {0,3}#{1,6}\s+/, "")}>{reviewTask(review).split("\n")[0].replace(/^ {0,3}#{1,6}\s+/, "")}</strong>
                 <small className="current-branch" title={sessionSource(review)}><Icon name="branch" />{sessionSource(review)}</small>
                 {running ? <small className="session-running"><i className="spinner" aria-hidden="true" />Идёт ревью</small> : <small>{pending[review.id] || stateOf(review)}</small>}
               </div>}
@@ -851,21 +868,34 @@ export function App({ api, onHandoff, onReturnToBb, initialReview, initialReview
                   {revision && <ReviewLegend key={revision.id} revision={revision} />}
                 </div>
                 </div>
-                <h1>{reviewTask(review).split("\n")[0]}</h1>
+                <h1>{reviewTask(review).split("\n")[0].replace(/^ {0,3}#{1,6}\s+/, "")}</h1>
                 <p className="review-context">
                   <span>{{ local: "Рабочая папка", commits: "Коммиты ветки", worktree: "Worktree" }[review.mode]}</span>
                   <code>{sessionSource(review)}</code>
                   {review.target_branch && <span>Цель <code>{branchName(review.target_branch)}</code></span>}
                 </p>
-                <p className="review-context">{profile ? <>
-                  {api.reviewProviders && <span>Провайдер <code>{reviewProviderNames[profile.provider ?? "codex"] ?? profile.provider}</code></span>}
+                <div className="review-context review-execution-line">
+                  <button type="button" className="button" aria-haspopup="dialog" onClick={() => setEditingExecution(review.id)}>
+                    {api.reviewProviders ? "Провайдер и модель" : "Модель ревью"}
+                  </button>
+                  {editingExecution === review.id && <ReviewExecutionDialog key={review.id} api={api} review={review} onClose={() => setEditingExecution(undefined)} />}
+                  {profile ? <>
+                  {api.reviewProviders && profile.provider && <span>{stageProfiles ? "Критическая проверка" : "Провайдер"} <code>{reviewProviderNames[profile.provider] ?? profile.provider}</code></span>}
                   <span>Модель <code>{profile.model || "по умолчанию в bb"}</code></span>
                   <span>Уровень рассуждения <code>{profile.effort ?? "задаёт модель"}</code></span>
-                </> : revision ? "Модель и уровень рассуждения для этой версии не записаны." : api.reviewProviders ? "Модель и уровень рассуждения будут указаны в отчёте ревью." : "Модель и уровень рассуждения из настроек Codex."}</p>
+                </> : revision ? "Модель и уровень рассуждения для этой версии не записаны." : api.reviewProviders ? "Модель и уровень рассуждения будут указаны в отчёте ревью." : "Модель и уровень рассуждения из настроек Codex."}
+                </div>
+                {stageProfiles && <details className="task-details review-stage-profiles"><DisclosureSummary>Модели по этапам</DisclosureSummary>
+                  <ul>{stageProfiles.map((stage, index) => <li key={reviewStages[index]}>{reviewStages[index]} · {executionLabel(stage)}</li>)}</ul>
+                </details>}
+                {revision?.additional_review?.profile && <p className="review-context">Последний поиск замечаний · {executionLabel(revision.additional_review.profile)}</p>}
                 {prepFailure && <section className="review-failure alert" role="alert">
                   <div><strong>{prepFailure.title}</strong><p>{prepFailure.detail}</p></div>
                   <div className="form-actions">
                     <button className="button primary" type="button" disabled={Boolean(busy)} onClick={() => void askAgent()}>{prepFailure.resume ? "Продолжить ревью" : "Повторить ревью"}</button>
+                    <button className="button" type="button" aria-haspopup="dialog" onClick={() => setEditingExecution(review.id)}>
+                      {api.reviewProviders ? "Сменить провайдера" : "Сменить модель"}
+                    </button>
                     {!revision && <button className="button" type="button" onClick={() => setEditingTask(review.id)}>Изменить ТЗ</button>}
                   </div>
                 </section>}
@@ -879,7 +909,10 @@ export function App({ api, onHandoff, onReturnToBb, initialReview, initialReview
                 </details>}
                 {review.task_instruction && <details className="task-details"><DisclosureSummary>Инструкция получения ТЗ</DisclosureSummary>
                   <p>{review.task_instruction}</p></details>}
-                {review.task.includes("\n") && <details className="task-details"><DisclosureSummary>{review.task_instruction ? "Полученное ТЗ" : "Контекст ревью"}</DisclosureSummary><p>{review.task}</p></details>}
+                {review.task && (review.task_instruction || review.task.includes("\n")) && <details className="task-details">
+                  <DisclosureSummary>{review.task_instruction ? "Полученное ТЗ" : "Контекст ревью"}</DisclosureSummary>
+                  <TaskMarkdown content={review.task} className="review-task-markdown" />
+                </details>}
                 {editingTask === review.id && !revision && <EditReviewTask key={review.id} initial={review.task_instruction ?? review.task}
                   instruction={Boolean(review.task_instruction)} disabled={Boolean(busy)} onCancel={() => setEditingTask(undefined)}
                   onSave={(task, instruction) => void updateReviewTask(task, instruction)} />}
@@ -980,7 +1013,7 @@ export function App({ api, onHandoff, onReturnToBb, initialReview, initialReview
                         {revision.check.exit_code === 0 ? "Команда прошла" : "Команда завершилась с ошибкой"}
                       </Signal>}
                       {review.check_command && !historical && <div className="form-actions check-actions">
-                        <button className="button" type="button" disabled={Boolean(busy)} onClick={() => void runCheck(false)}>Запустить в песочнице</button>
+                        {!api.reviewProviders && <button className="button" type="button" disabled={Boolean(busy)} onClick={() => void runCheck(false)}>Запустить в песочнице</button>}
                         <button className="button" type="button" disabled={Boolean(busy)} onClick={() => void runCheck(true)}>Запустить локально</button>
                       </div>}
                     </div>

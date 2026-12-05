@@ -268,7 +268,7 @@ pub fn collect(review: &mut Review, db: &Connection) -> Result<bool> {
     Ok(changed)
 }
 
-pub fn assess(review: &Review, revision: &Revision, index: usize, check: &dyn Fn() -> Result<()>) -> Result<(Assessment, String)> {
+pub fn assess(review: &Review, revision: &Revision, index: usize, profile: Option<&crate::review::ReviewProfile>, check: &dyn Fn() -> Result<()>) -> Result<(Assessment, String)> {
     let note = review.feedback.get(index).ok_or("Замечание не найдено.")?;
     let origin = review
         .revisions
@@ -318,7 +318,7 @@ pub fn assess(review: &Review, revision: &Revision, index: usize, check: &dyn Fn
         duplicates = DUPLICATE_RULE, skipped_rule = SKIPPED_FINDING_RULE,
         scope = crate::review::FINDING_SCOPE, evidence = crate::review::REVIEW_EVIDENCE,
     );
-    let mut agent = agent::connect(&review.worktree, review, revision.profile.as_ref().or(review.profile.as_ref()), Some(check))?;
+    let mut agent = agent::connect(&review.worktree, review, profile, Some(check))?;
     let thread = agent.open_thread(&review.worktree, TurnMode::Overhead)?;
     let response = agent.review(
         &review.worktree,

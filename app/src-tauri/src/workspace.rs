@@ -418,17 +418,19 @@ impl Workspace {
             return Err("Укажите команду проверки при создании ревью.".into());
         }
         let args: Vec<_> = command.iter().map(String::as_str).collect();
-        let CommandOutput { code, stdout, stderr } = if self.codex.is_none() && local {
-            let mut cmd = Command::new(args[0]);
-            cmd.current_dir(&review.worktree).args(&args[1..]).env("GIT_TERMINAL_PROMPT", "0");
-            crate::agent::local_process(cmd, String::new(), Duration::from_secs(180), 32 * 1024, None)?
-        } else {
-            if self.codex.is_none() { self.codex = Some(Codex::start(&review.repository)?); }
-            self.codex.as_mut().expect("check runner").exec(
+        let CommandOutput { code, stdout, stderr } = if let Some(codex) = &mut self.codex {
+            codex.exec(
                 &review.worktree, &args,
                 json!({"type": if local { "dangerFullAccess" } else { "readOnly" }}),
                 json!({"GIT_TERMINAL_PROMPT":"0"}), 180, 32 * 1024,
             )?
+        } else {
+            if !local {
+                return Err("Из bb команду проверки можно запустить локально в рабочей папке.".into());
+            }
+            let mut cmd = Command::new(args[0]);
+            cmd.current_dir(&review.worktree).args(&args[1..]).env("GIT_TERMINAL_PROMPT", "0");
+            crate::agent::local_process(cmd, String::new(), Duration::from_secs(180), 32 * 1024, None)?
         };
         Ok(Check {
             command: review.check_command.clone(),

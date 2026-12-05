@@ -39,7 +39,7 @@ function latestUserText(rows: readonly TimelineRow[]): string {
 
 export function ThreadReview({ threadId, render }: {
   threadId: string;
-  render: (target: { draft: IncomingReview } | { reviewId: string }) => ReactNode;
+  render: (target: { draft: IncomingReview } | { reviewId: string }, reopen: () => void) => ReactNode;
 }) {
   const rpc = useRpc<typeof rpcContract>();
   const sdk = useSdk();
@@ -48,6 +48,13 @@ export function ThreadReview({ threadId, render }: {
   const liveSelection = useRef(selection);
   liveSelection.current = selection;
   const [state, setState] = useState<{ draft?: Omit<IncomingReview, "returnToThread">; reviewId?: string; error?: string }>();
+  const [lookup, setLookup] = useState(0);
+  const missingReview = useRef<string | undefined>(undefined);
+  function reopen() {
+    if (state?.reviewId) missingReview.current = state.reviewId;
+    setState(undefined);
+    setLookup((attempt) => attempt + 1);
+  }
   useEffect(() => {
     const controller = new AbortController();
     const signal = controller.signal;
@@ -57,7 +64,7 @@ export function ThreadReview({ threadId, render }: {
       const selected = launchSelections.get(threadId) ?? liveSelection.current;
       launchSelections.delete(threadId);
       if (linked.status === "error") throw new Error(linked.error);
-      if (linked.status === "done" && typeof linked.data === "string") {
+      if (linked.status === "done" && typeof linked.data === "string" && linked.data !== missingReview.current) {
         setState({ reviewId: linked.data });
         return;
       }
@@ -67,7 +74,7 @@ export function ThreadReview({ threadId, render }: {
       ]);
       if (thread.originPluginId === "readback") {
         const metadata = await sdk.threads.getPluginMetadata({ threadId, signal });
-        let reviewId = typeof metadata.reviewId === "string" && metadata.reviewId.length ? metadata.reviewId : undefined;
+        let reviewId = typeof metadata.reviewId === "string" && metadata.reviewId ? metadata.reviewId : undefined;
         if (!reviewId) {
           const [event] = await sdk.threads.events.list({ threadId, types: ["client/turn/requested"], order: "asc", limit: "1", signal });
           if (event?.type === "client/turn/requested") {
@@ -79,9 +86,10 @@ export function ThreadReview({ threadId, render }: {
           }
         }
         if (signal.aborted) return;
-        if (!reviewId) throw new Error("Не удалось однозначно найти исходное ревью для этой сессии.");
-        setState({ reviewId });
-        return;
+        if (reviewId && reviewId !== missingReview.current) {
+          setState({ reviewId });
+          return;
+        }
       }
       const environment = "environment" in thread ? thread.environment : undefined;
       if (!environment?.path || !environment.isGitRepo || environment.status !== "ready" || environment.lifecycle.phase !== "active") {
@@ -112,11 +120,11 @@ export function ThreadReview({ threadId, render }: {
       if (!signal.aborted) setState({ error: error instanceof Error ? error.message : String(error) });
     });
     return () => controller.abort();
-  }, [rpc, sdk, threadId]);
+  }, [rpc, sdk, threadId, lookup]);
 
   const back = () => navigate.toThread(threadId);
-  if (state?.reviewId) return render({ reviewId: state.reviewId });
-  if (state?.draft) return render({ draft: { ...state.draft, returnToThread: back } });
+  if (state?.reviewId) return render({ reviewId: state.reviewId }, reopen);
+  if (state?.draft) return render({ draft: { ...state.draft, returnToThread: back } }, reopen);
   return <div className="readback-frame"><main className="main-panel project-home">
     <div className="create-form">
       <h1>На ревью в Readback</h1>

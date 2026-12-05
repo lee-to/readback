@@ -267,7 +267,16 @@
 :where(.readback-frame) .review-heading > :is(.reading-text, .review-signal) { margin-top: .65rem; }
 :where(.readback-frame) .review-context { display: flex; flex-wrap: wrap; gap: .35rem .8rem; font-size: .9rem; }
 :where(.readback-frame) .review-context code { color: var(--rb-accent); }
-:where(.readback-frame) .task-details p { white-space: pre-wrap; }
+:where(.readback-frame) .task-details > p { white-space: pre-wrap; }
+:where(.readback-frame) .review-task-markdown { margin-block-start: .65rem; min-width: 0; color: var(--rb-text); }
+:where(.readback-frame) .review-task-markdown :is(h1, h2, h3, h4) { margin-block: .9rem .35rem; font-size: 1rem; }
+:where(.readback-frame) .review-task-markdown > :first-child { margin-block-start: 0; }
+:where(.readback-frame) .review-task-markdown :is(p, li p) { color: inherit; margin-block: .45rem; }
+:where(.readback-frame) .review-task-markdown a { color: var(--rb-accent); text-decoration: underline; }
+:where(.readback-frame) .review-task-markdown pre { max-width: 100%; overflow: auto; padding: .6rem; border-radius: 6px; background: var(--rb-recessed, #11161d); }
+:where(.readback-frame) .task-markdown-table { overflow-x: auto; }
+:where(.readback-frame) .task-markdown-table table { border-collapse: collapse; }
+:where(.readback-frame) .task-markdown-table :is(th, td) { border: 1px solid var(--rb-border); padding: .3rem .55rem; text-align: start; }
 :where(.readback-frame) summary { cursor: pointer; list-style: none; }
 :where(.readback-frame) .rb-icon { display: inline-block; flex: none; vertical-align: -.16em; }
 :where(.readback-frame) .disclosure-summary { display: flex; align-items: baseline; gap: .35em; }
@@ -760,6 +769,19 @@
 }
 
 :where(.readback-frame) .guide-launch { display: inline-flex; align-items: center; gap: .4rem; }
+:where(.readback-frame) .review-execution-line { align-items: center; margin-block-start: .65rem; color: var(--rb-quiet); }
+:where(.readback-frame) .review-execution-line > .button { white-space: nowrap; }
+:where(.readback-frame) .review-execution {
+  width: min(30rem, calc(100% - 1.5rem)); max-height: calc(100dvh - 2rem); margin: auto; padding: 1.1rem;
+  overflow: auto; border: 1px solid var(--rb-border); border-radius: 12px; background: var(--rb-panel);
+  color: var(--rb-text); font: inherit; text-align: left; box-shadow: 0 18px 70px #0005;
+}
+:where(.readback-frame) .review-execution::backdrop { background: #0007; }
+:where(.readback-frame) .review-execution > p { margin-block: .4rem .8rem; }
+:where(.readback-frame) .review-execution form { display: grid; gap: .75rem; }
+:where(.readback-frame) .review-execution .branch-menu { position: static; margin-block-start: .35rem; }
+:where(.readback-frame) .review-stage-profiles ul { padding-inline-start: 1.25rem; }
+
 :where(.readback-frame) .review-guide {
   width: min(43rem, calc(100% - 1.5rem)); max-height: min(50rem, calc(100dvh - 2rem));
   margin: auto; padding: 0; overflow: hidden; border: 1px solid var(--rb-border); border-radius: 14px;

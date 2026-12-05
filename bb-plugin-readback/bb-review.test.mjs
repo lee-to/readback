@@ -32,7 +32,8 @@ async function fixture(t, { existing = true, duplicate = false, finish = "comple
       },
     },
     threads: {
-      get: async ({ threadId }) => threadId === "original-thread" ? { projectId: project.id, environment: { hostId: "local", path: repository } } : null,
+      get: async ({ threadId }) => threadId === "original-thread" ? { id: threadId, providerId: "acp-omp", projectId: project.id, environment: { hostId: "local", path: repository } } : null,
+      defaultExecutionOptions: async () => ({ model: "origin-model", reasoningLevel: "medium" }),
       spawn: async (args) => { calls.push(["spawn", args]); return { id: "worker-thread" }; },
       events: { list: async () => [{ type: "turn/completed", data: { status: finish } }] },
       output: async () => ({ output: '{"summary":"проверено"}' }),
@@ -102,4 +103,18 @@ test("the originating chat selects its project when two projects share a checkou
   assert.equal((await server.catalog(input.repository, "original-thread")).preferred.providerId, "pi");
   await run(server, { ...input, threadId: "original-thread" });
   assert.equal(calls[0][1].projectId, "local-project");
+});
+
+
+test("legacy reviews inherit the originating chat or let bb choose defaults", async (t) => {
+  const { server, calls, input } = await fixture(t);
+  const legacy = { ...input, provider: null, model: null, effort: null };
+  assert.ok((await run(server, { ...legacy, threadId: "original-thread" })).output);
+  const [origin] = calls.splice(0, 3);
+  assert.equal(origin[1].providerId, "acp-omp");
+  assert.equal(origin[1].model, "origin-model");
+  assert.equal(origin[1].reasoningLevel, "medium");
+  assert.ok((await run(server, legacy)).output);
+  assert.equal(calls[0][1].providerId, undefined);
+  assert.equal(calls[0][1].model, undefined);
 });

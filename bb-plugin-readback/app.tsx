@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ComponentProps } from "react";
-import { definePluginApp, experimental_NewThreadComposer as NewThreadComposer, experimental_useAppPanel, useBbNavigate, useComposers, useRpc, useSdk, type ExperimentalThreadActionTabProps, type ExperimentalThreadHeaderRowProps, type PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
+import { Markdown, definePluginApp, experimental_NewThreadComposer as NewThreadComposer, experimental_useAppPanel, useBbNavigate, useComposers, useRpc, useSdk, type ExperimentalThreadActionTabProps, type ExperimentalThreadHeaderRowProps, type PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import type { BridgeRequest, rpcContract } from "./server";
 import { App } from "../app/src/app";
 import { Icon } from "../app/src/icons";
@@ -28,7 +28,7 @@ function bbPath(path: string): string {
   return path.replace(/\/+$/, "") || "/";
 }
 
-function ReadbackPage({ initialReview, initialReviewId, initialBbThreadId, sidePanel = false }: Pick<ComponentProps<typeof App>, "initialReview" | "initialReviewId" | "initialBbThreadId"> & { sidePanel?: boolean }) {
+function ReadbackPage({ initialReview, initialReviewId, initialBbThreadId, onLinkedReviewMissing, sidePanel = false }: Pick<ComponentProps<typeof App>, "initialReview" | "initialReviewId" | "initialBbThreadId" | "onLinkedReviewMissing"> & { sidePanel?: boolean }) {
   const rpc = useRpc<typeof rpcContract>();
   const sdk = useSdk();
   const navigate = useBbNavigate();
@@ -151,7 +151,7 @@ function ReadbackPage({ initialReview, initialReviewId, initialBbThreadId, sideP
       draftKey: `readback:${review.id}:${revision.id}:${handoff.kind}:${hash}`,
       initialPrompt: prompt,
       defaultProjectId: projectId,
-      defaultProviderId: profile?.provider ?? "codex",
+      defaultProviderId: profile?.provider,
       defaultModel: profile?.model || undefined,
       defaultReasoningLevel: profile?.effort ?? undefined,
       defaultEnvironment,
@@ -201,9 +201,9 @@ function ReadbackPage({ initialReview, initialReviewId, initialBbThreadId, sideP
   }
 
   return <div className="readback-bb">
-    <div hidden={Boolean(draft || originalDraft || projectDraft)}><App markSrc="/api/v1/plugins/readback/assets/logo" api={api}
+    <div hidden={Boolean(draft || originalDraft || projectDraft)}><App markSrc="/api/v1/plugins/readback/assets/logo" api={api} TaskMarkdown={Markdown}
       onHandoff={openHandoff} onReturnToBb={sidePanel ? undefined : returnToThread} initialReview={initialReview}
-      initialReviewId={initialReviewId} initialBbThreadId={initialBbThreadId} /></div>
+      initialReviewId={initialReviewId} initialBbThreadId={initialBbThreadId} onLinkedReviewMissing={onLinkedReviewMissing} /></div>
     {projectDraft && <div className="readback-frame">
       <main className="main-panel project-home readback-handoff">
         <section className="create-form" aria-label="Проект для новой сессии">
@@ -259,9 +259,9 @@ function ReadbackPage({ initialReview, initialReviewId, initialBbThreadId, sideP
 }
 
 function ReadbackFromThread({ threadId, sidePanel }: { threadId: string; sidePanel?: boolean }) {
-  return <ThreadReview key={threadId} threadId={threadId} render={(target) => "draft" in target
-    ? <ReadbackPage initialReview={target.draft} sidePanel={sidePanel} />
-    : <ReadbackPage initialReviewId={target.reviewId} initialBbThreadId={threadId} sidePanel={sidePanel} />} />;
+  return <ThreadReview key={threadId} threadId={threadId} render={(target, reopen) => "draft" in target
+    ? <ReadbackPage initialReview={target.draft} onLinkedReviewMissing={reopen} sidePanel={sidePanel} />
+    : <ReadbackPage initialReviewId={target.reviewId} initialBbThreadId={threadId} onLinkedReviewMissing={reopen} sidePanel={sidePanel} />} />;
 }
 
 function ReadbackPanel({ subPath }: PluginNavPanelProps) {

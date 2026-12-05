@@ -14,7 +14,9 @@
     "@xyflow/react": "^12",
     "lowlight": "^3.3.0",
     "react": "^19",
-    "react-dom": "^19"
+    "react-dom": "^19",
+    "react-markdown": "10.1.0",
+    "remark-gfm": "4.0.1"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",

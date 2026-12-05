@@ -51,6 +51,7 @@ export type Revision = {
   files: string[];
   changes_since_previous?: string[] | null;
   additional_review?: {
+    profile?: ReviewProfile | null;
     findings: AdditionalFinding[];
     added: number;
     unverified: number;
@@ -114,6 +115,7 @@ export type Layers = {
     findings: QualityFinding[];
     limits: { category: QualityCategory; reason: string }[];
   };
+  stage_profiles?: [ReviewProfile | null, ReviewProfile | null, ReviewProfile | null];
   threads: [string, string, string];
   intent: { id: string; title: string; quote: string; criterion: string }[];
   dependencies: { block: string; from: string; relation: string; to: string; anchors: Anchor[] }[];

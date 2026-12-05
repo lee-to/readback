@@ -8,8 +8,8 @@ import { bbReview } from "./bb-review";
 
 const request = z.object({
   command: z.enum([
-    "desktop", "linked_review", "review_activity", "review_models", "bb_review_catalog", "bb_review_models", "agent_status", "engine_version", "add_project", "select_project", "project_branches",
-    "create_review", "run_review", "find_more_issues", "focus_review", "prepare_findings", "decide_finding", "check_selection", "save_feedback", "answer_question", "update_review_task", "review_action", "delete_review", "overhead", "retry_overhead", "set_overhead_paused",
+    "desktop", "linked_review", "review_activity", "bb_review_catalog", "bb_review_models", "engine_version", "add_project", "select_project", "project_branches",
+    "create_review", "review_execution", "update_review_execution", "run_review", "find_more_issues", "focus_review", "prepare_findings", "decide_finding", "check_selection", "save_feedback", "answer_question", "update_review_task", "review_action", "delete_review", "overhead", "retry_overhead", "set_overhead_paused",
   ]),
   args: z.record(z.string(), z.unknown()),
 }).strict();
@@ -31,7 +31,7 @@ type NativeRequest = BridgeRequest | { command: "read_review_findings"; args: { 
 type Reply = z.infer<typeof reply>;
 type Finished = Exclude<Reply, { status: "pending" }>;
 
-const backgroundCommands = new Set<BridgeRequest["command"]>(["review_models", "create_review", "run_review", "find_more_issues", "focus_review", "review_action", "delete_review"]);
+const backgroundCommands = new Set<BridgeRequest["command"]>(["create_review", "update_review_execution", "run_review", "find_more_issues", "focus_review", "review_action", "delete_review"]);
 const maxFindingsOffset = 100_000;
 
 function nativePath() {

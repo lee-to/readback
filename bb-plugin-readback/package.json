@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-readback",
-  "version": "0.1.52",
+  "version": "0.1.53",
   "type": "module",
   "engines": {
     "bb": ">=0.50",

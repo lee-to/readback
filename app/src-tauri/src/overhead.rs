@@ -297,9 +297,9 @@ fn examine(db: &Connection, job: &Job) -> Result<(Finding, String)> {
         .iter()
         .find(|revision| revision.id == job.revision)
         .ok_or("Версия ревью недоступна.")?;
-    let profile = revision.profile.as_ref().or(review.profile.as_ref());
+    let profile = crate::review::execution_profile(db, &review, revision.profile.as_ref())?;
     if let Some(index) = job.block.strip_prefix("@note/").and_then(|s| s.parse().ok()) {
-        let (assessment, thread) = crate::triage::assess(&review, revision, index, &check)?;
+        let (assessment, thread) = crate::triage::assess(&review, revision, index, profile.as_ref(), &check)?;
         return Ok((Finding { verdict: "assessed".into(), comment: serde_json::to_string(&assessment).map_err(|e| e.to_string())? }, thread));
     }
     let report = serde_json::to_value(&revision.report).map_err(|error| error.to_string())?;
@@ -351,7 +351,7 @@ fn examine(db: &Connection, job: &Job) -> Result<(Finding, String)> {
         "type":"object","additionalProperties":false,"required":["verdict","comment"],
         "properties":{"verdict":{"type":"string","enum":["overhead","reasonable","uncertain"]},"comment":{"type":"string"}}
     });
-    let mut agent = agent::connect(&review.repository, &review, profile, Some(&check))?;
+    let mut agent = agent::connect(&review.repository, &review, profile.as_ref(), Some(&check))?;
     let thread = agent.open_thread(&review.repository, TurnMode::Overhead)?;
     let response = agent.review(
         &review.repository,
