@@ -136,6 +136,14 @@ jobs:
         with:
           path: engines
       - run: sh scripts/package-bb.sh engines artifacts
+      - name: Verify the Git release checkout
+        run: |
+          release_checkout="$RUNNER_TEMP/readback-release"
+          git worktree add --detach "$release_checkout" HEAD
+          sh scripts/stage-bb-release.sh "$GITHUB_WORKSPACE"/artifacts/Readback-bb-*.zip "$release_checkout"
+          node --check "$release_checkout/bb-plugin-readback/app.js"
+          node --check "$release_checkout/bb-plugin-readback/ui.js"
+          node --check "$release_checkout/bb-plugin-readback/server.js"
       - uses: actions/upload-artifact@v4
         with:
           name: readback-bb

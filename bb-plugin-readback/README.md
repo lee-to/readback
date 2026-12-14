@@ -36,3 +36,16 @@ bb plugin install --yes .
 На Windows скопируйте собранный `readback.exe` в `engine/win32-x64/readback.exe` вместо команды `install` из примера. На Linux, в WSL2 и на Windows укажите абсолютный путь к проекту вручную. На macOS доступен диалог выбора папки. Чтобы обновить установленную копию, выполните `bb plugin build .` и `bb plugin reload readback`.
 
 Workflow `.github/workflows/readback-engine.yml` собирает и запускает проверку движка на каждой платформе. Общий ZIP доступен в артефакте `readback-bb`.
+
+## Публикация обновления
+
+bb устанавливает обновления из тега `bb-plugin-readback/vX.Y.Z`. Для тега нужен коммит с готовым интерфейсом и движками из ZIP, собранного из соответствующего коммита `main`. Подготовьте его в отдельном worktree:
+
+```sh
+git worktree add --detach ../readback-release HEAD
+sh scripts/stage-bb-release.sh /path/to/Readback-bb-X.Y.Z.zip ../readback-release
+git -C ../readback-release commit -m "Package Readback for bb"
+git -C ../readback-release tag bb-plugin-readback/vX.Y.Z
+git push origin refs/tags/bb-plugin-readback/vX.Y.Z
+gh release create bb-plugin-readback/vX.Y.Z --verify-tag /path/to/Readback-bb-X.Y.Z.zip
+```

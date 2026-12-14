@@ -43,10 +43,13 @@ await build({
   ...options, entryPoints: [source + "/server.ts"], outfile: target + "/server.js", platform: "node", target: "node22",
 });
 writeFileSync(target + "/app.js", 'import "./ui.css";\nexport { default } from "./ui.js";\n');
-const { name, version, type, engines, bb } = JSON.parse(readFileSync(source + "/package.json", "utf8"));
-writeFileSync(target + "/package.json", JSON.stringify({ name, version, type, engines, bb: { ...bb, server: "./server.js", app: "./app.js" } }, null, 2) + "\n");
+const { name, version, type, engines, keywords, bbMarketplace, bb } = JSON.parse(readFileSync(source + "/package.json", "utf8"));
+writeFileSync(target + "/package.json", JSON.stringify({
+  name, version, type, engines, keywords, bbMarketplace, bb: { ...bb, server: "./server.js", app: "./app.js" },
+}, null, 2) + "\n");
 cpSync(source + "/assets", target + "/assets", { recursive: true });
 cpSync(source + "/skills", target + "/skills", { recursive: true });
+cpSync(source + "/screenshots", target + "/screenshots", { recursive: true });
 const engineSource = resolve(project, "app/src-tauri");
 const packagedEngineSource = resolve(root, "engine-source");
 mkdirSync(packagedEngineSource, { recursive: true });
