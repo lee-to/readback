@@ -6,36 +6,6 @@
     "bb": ">=0.50",
     "bbPluginSdk": ">=0.6.157"
   },
-  "bb": {
-    "name": "Readback",
-    "description": "Сверяйте изменения с ТЗ, разбирайте решения и покрытие тестами с провайдерами из bb.",
-    "branding": {
-      "icon": "./assets/icon.svg",
-      "logo": {
-        "light": "./assets/logo.png"
-      },
-      "experimental_icons": {
-        "mark": "./assets/icon.svg"
-      }
-    },
-    "server": "./server.ts",
-    "app": "./app.tsx",
-    "skills": [
-      "skills"
-    ]
-  },
-  "scripts": {
-    "check": "tsc --noEmit"
-  },
-  "dependencies": {
-    "zod": "^4.6.5"
-  },
-  "devDependencies": {
-    "@get-bb/plugin-sdk": "0.6.157",
-    "@types/node": "^22.0.0",
-    "@types/react": "^19.0.0",
-    "typescript": "^5.9.0"
-  },
   "keywords": [
     "bb-plugin",
     "code-review",
@@ -49,6 +19,24 @@
       "./screenshots/readback-bb-progress.png",
       "./screenshots/readback-bb-review.png",
       "./screenshots/readback-bb-guide.png"
+    ]
+  },
+  "bb": {
+    "name": "Readback",
+    "description": "Сверяйте изменения с ТЗ, разбирайте решения и покрытие тестами с провайдерами из bb.",
+    "branding": {
+      "icon": "./assets/icon.svg",
+      "logo": {
+        "light": "./assets/logo.png"
+      },
+      "experimental_icons": {
+        "mark": "./assets/icon.svg"
+      }
+    },
+    "server": "./server.js",
+    "app": "./app.js",
+    "skills": [
+      "skills"
     ]
   }
 }
