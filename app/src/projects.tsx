@@ -150,7 +150,7 @@ export function EditReviewTask({ initial, instruction, disabled, onCancel, onSav
 
 export function ReviewSetup({ api, project, busy, incoming, onCreate, onCancel }: {
   api: ReadbackApi; project: string; busy: boolean;
-  incoming?: { threadId: string; title: string; task: string; targetBranch: string | null; providerId?: string; profile?: ReviewProfile; returnToThread: () => void };
+  incoming?: { threadId: string; path: string; title: string; task: string; targetBranch: string | null; providerId?: string; profile?: ReviewProfile; returnToThread: () => void };
   onCreate: (input: ReviewInput) => void;
   onCancel: () => void;
 }) {
@@ -221,7 +221,7 @@ export function ReviewSetup({ api, project, busy, incoming, onCreate, onCancel }
       profile: execution.profile ?? null,
       project, task: task.trim(), taskIsInstruction, checkCommand: mode === "commits" ? "" : checkCommand.trim(), mode,
       sourceBranch: source || null, targetBranch: target || null,
-      ...(incoming && { bbThreadId: incoming.threadId }),
+      ...(incoming && { bbThreadId: incoming.threadId, sessionPath: incoming.path }),
     });
   }
 
@@ -229,6 +229,7 @@ export function ReviewSetup({ api, project, busy, incoming, onCreate, onCancel }
     <form className="create-form session-setup" onSubmit={submit}>
       <h1>Новая сессия ревью</h1>
       {incoming && <p className="quiet">Исходная сессия · {incoming.title}</p>}
+      {incoming && <p className="quiet">Папка ревью · <code>{incoming.path}</code></p>}
       {error ? <div className="alert" role="alert">{error}</div> : !branches && <p role="status" className="quiet">Загружаем ветки…</p>}
       <div className="branch-fields">
         <ReviewPicker kind="branch" label="Ветка PR" value={source} options={branches?.current ? options : [

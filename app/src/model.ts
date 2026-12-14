@@ -28,7 +28,7 @@ export type AdditionalFinding = { kind?: FindingKind | null; title: string; expl
 export type FindingDecision = "accepted" | "rejected";
 
 export type ReviewProvider = string;
-export type ReviewProfile = { provider?: ReviewProvider; model: string; effort: string | null };
+export type ReviewProfile = { provider?: ReviewProvider; model: string; effort: string | null; service_tier?: string | null };
 export const reviewProviderNames: Partial<Record<ReviewProvider, string>> = { codex: "Codex", "claude-code": "Claude Code" };
 export function isReviewProvider(id?: string): id is ReviewProvider {
   return Boolean(id && id.length <= 128 && !/\s/.test(id));
@@ -36,6 +36,9 @@ export function isReviewProvider(id?: string): id is ReviewProvider {
 export type ReviewModel = {
   model: string; displayName: string; isDefault: boolean; defaultReasoningEffort: string;
   supportedReasoningEfforts: { reasoningEffort: string }[];
+  supportedServiceTiers?: { id: string }[];
+  serviceTiers?: { id: string }[];
+  additionalSpeedTiers?: string[];
 };
 export type ReviewTurn = {
   message: string; recheck: boolean; clarify?: boolean; verdict: "keep" | "withdraw" | "fixed" | "unknown"; reasoning: string; snapshot: string;
@@ -75,6 +78,7 @@ export type Review = {
   id: string;
   repository: string;
   worktree: string;
+  scope?: string;
   base: string;
   source_head: string | null;
   source_branch: string | null;
@@ -98,7 +102,7 @@ export type Branches = { warning?: string; current: string | null; default_targe
 export type WorkspaceMode = "local" | "commits" | "worktree";
 export type ReviewInput = {
   profile: ReviewProfile | null;
-  project: string; task: string; taskIsInstruction: boolean; bbThreadId?: string; checkCommand: string;
+  project: string; task: string; taskIsInstruction: boolean; bbThreadId?: string; sessionPath?: string; checkCommand: string;
   sourceBranch: string | null; targetBranch: string | null; mode: WorkspaceMode;
 };
 

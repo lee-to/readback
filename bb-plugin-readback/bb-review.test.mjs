@@ -6,11 +6,13 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { bbReview } from "./bb-review.ts";
 
-async function fixture(t, { existing = true, duplicate = false, finish = "completed" } = {}) {
+async function fixture(t, { existing = true, duplicate = false, finish = "completed", nested = false } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "readback-bb-")));
   const repository = join(root, "repo");
   const worktree = join(root, "worktree");
   await Promise.all([mkdir(repository), mkdir(worktree)]);
+  const sessionPath = nested ? join(repository, "services", "orders") : repository;
+  if (nested) await mkdir(sessionPath, { recursive: true });
   const calls = [];
   const project = { id: "local-project", kind: "project", sources: [{ hostId: "local", path: repository }] };
   let projects = duplicate ? [project, { ...project, id: "second-project" }] : existing ? [project] : [];
@@ -32,7 +34,7 @@ async function fixture(t, { existing = true, duplicate = false, finish = "comple
       },
     },
     threads: {
-      get: async ({ threadId }) => threadId === "original-thread" ? { id: threadId, providerId: "acp-omp", projectId: project.id, environment: { hostId: "local", path: repository } } : null,
+      get: async ({ threadId }) => threadId === "original-thread" ? { id: threadId, providerId: "acp-omp", projectId: project.id, environment: { hostId: "local", path: sessionPath } } : null,
       defaultExecutionOptions: async () => ({ model: "origin-model", reasoningLevel: "medium" }),
       spawn: async (args) => { calls.push(["spawn", args]); return { id: "worker-thread" }; },
       events: { list: async () => [{ type: "turn/completed", data: { status: finish } }] },
@@ -43,7 +45,7 @@ async function fixture(t, { existing = true, duplicate = false, finish = "comple
   } });
   t.after(async () => { await server.dispose(); await rm(root, { recursive: true, force: true }); });
   const input = { repository, worktree, threadId: null, provider: "pi", model: "model-1", effort: "high", prompt: "Проверь выбранный снимок" };
-  return { server, calls, ids, input };
+  return { server, calls, ids, input, sessionPath };
 }
 
 async function run(server, payload, key = server.key) {
@@ -103,6 +105,16 @@ test("the originating chat selects its project when two projects share a checkou
   assert.equal((await server.catalog(input.repository, "original-thread")).preferred.providerId, "pi");
   await run(server, { ...input, threadId: "original-thread" });
   assert.equal(calls[0][1].projectId, "local-project");
+});
+
+test("a review scoped to a nested chat folder keeps its bb project and requests Fast", async (t) => {
+  const { server, calls, input, sessionPath } = await fixture(t, { duplicate: true, nested: true });
+  assert.equal((await server.catalog(input.repository, "original-thread")).preferred.providerId, "pi");
+  assert.ok((await run(server, { ...input, threadId: "original-thread", sessionPath, provider: "codex", serviceTier: "fast" })).output);
+  assert.equal(calls[0][0], "spawn");
+  assert.equal(calls[0][1].projectId, "local-project");
+  assert.equal(calls[0][1].providerId, "codex");
+  assert.equal(calls[0][1].serviceTier, "fast");
 });
 
 

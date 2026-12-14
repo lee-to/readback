@@ -256,15 +256,60 @@ impl Workspace {
 
     pub fn snapshot(&mut self, review: &Review) -> Result<String> {
         let head = self.verify_checkout(review)?;
+        let scope = review.scope.as_deref();
         if review.mode == WorkspaceMode::Commits {
-            return Self::object(self.git(&review.repository, &["rev-parse", "--verify", &format!("{head}^{{tree}}")], None)?);
+            let tree = Self::object(self.git(&review.repository, &["rev-parse", "--verify", &format!("{head}^{{tree}}")], None)?)?;
+            return self.scoped_tree(&review.repository, &tree, scope);
         }
         let index = self.scratch.join(format!("index-{}", Uuid::new_v4()));
         let worktree = &review.worktree;
+        let pathspec = scope.map(Self::scope_pathspec).transpose()?;
+        let stage = match scope {
+            Some(path) => worktree.join(path).symlink_metadata().is_ok()
+                || self.subtree(worktree, &head, path)?.is_some(),
+            None => true,
+        };
         let result = (|| {
             self.git(worktree, &["read-tree", &head], Some(&index))?;
-            self.git(worktree, &["add", "--all", "--", "."], Some(&index))?;
+            if stage {
+                self.git(worktree, &["add", "--all", "--", pathspec.as_deref().unwrap_or(".")], Some(&index))?;
+            }
             Self::object(self.git(worktree, &["write-tree"], Some(&index))?)
+        })();
+        let _ = fs::remove_file(index);
+        self.scoped_tree(worktree, &result?, scope)
+    }
+
+    fn git_scope(scope: &Path) -> Result<String> {
+        let segments = scope.components().map(|component| component.as_os_str().to_str())
+            .collect::<Option<Vec<_>>>().ok_or("Путь области ревью должен быть UTF-8.")?;
+        Ok(segments.join("/"))
+    }
+
+    fn scope_pathspec(scope: &Path) -> Result<String> {
+        let path = Self::git_scope(scope)?;
+        Ok(format!(":(top,literal){path}"))
+    }
+
+    fn subtree(&mut self, cwd: &Path, snapshot: &str, scope: &Path) -> Result<Option<String>> {
+        let pathspec = Self::scope_pathspec(scope)?;
+        let entry = self.git(cwd, &["ls-tree", "--full-tree", "-z", snapshot, "--", &pathspec], None)?;
+        let object = entry.split_once('\t')
+            .and_then(|(metadata, _)| metadata.strip_prefix("040000 tree "));
+        object.map(|id| Self::object(id.to_owned())).transpose()
+    }
+
+    pub fn scoped_tree(&mut self, cwd: &Path, snapshot: &str, scope: Option<&Path>) -> Result<String> {
+        let Some(scope) = scope else { return Ok(snapshot.into()); };
+        let subtree = self.subtree(cwd, snapshot, scope)?;
+        let index = self.scratch.join(format!("index-{}", Uuid::new_v4()));
+        let result = (|| {
+            self.git(cwd, &["read-tree", "--empty"], Some(&index))?;
+            if let Some(subtree) = subtree {
+                let prefix = format!("--prefix={}/", Self::git_scope(scope)?);
+                self.git(cwd, &["read-tree", &prefix, &subtree], Some(&index))?;
+            }
+            Self::object(self.git(cwd, &["write-tree"], Some(&index))?)
         })();
         let _ = fs::remove_file(index);
         result
@@ -278,7 +323,7 @@ impl Workspace {
             &["rev-parse", "--verify", head_ref],
             None,
         )?)?;
-        Ok(head_tree != tree)
+        Ok(self.scoped_tree(&review.worktree, &head_tree, review.scope.as_deref())? != tree)
     }
 
     pub fn retain(&mut self, review: &Review, id: &str, tree: &str) -> Result<()> {
@@ -418,9 +463,10 @@ impl Workspace {
             return Err("Укажите команду проверки при создании ревью.".into());
         }
         let args: Vec<_> = command.iter().map(String::as_str).collect();
+        let cwd = review.session_path(&review.worktree);
         let CommandOutput { code, stdout, stderr } = if let Some(codex) = &mut self.codex {
             codex.exec(
-                &review.worktree, &args,
+                &cwd, &args,
                 json!({"type": if local { "dangerFullAccess" } else { "readOnly" }}),
                 json!({"GIT_TERMINAL_PROMPT":"0"}), 180, 32 * 1024,
             )?
@@ -429,7 +475,7 @@ impl Workspace {
                 return Err("Из bb команду проверки можно запустить локально в рабочей папке.".into());
             }
             let mut cmd = Command::new(args[0]);
-            cmd.current_dir(&review.worktree).args(&args[1..]).env("GIT_TERMINAL_PROMPT", "0");
+            cmd.current_dir(&cwd).args(&args[1..]).env("GIT_TERMINAL_PROMPT", "0");
             crate::agent::local_process(cmd, String::new(), Duration::from_secs(180), 32 * 1024, None)?
         };
         Ok(Check {

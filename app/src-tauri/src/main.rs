@@ -37,6 +37,7 @@ struct ReviewInput {
     #[serde(default)]
     task_is_instruction: bool,
     bb_thread_id: Option<String>,
+    session_path: Option<String>,
     check_command: String,
     source_branch: Option<String>,
     target_branch: Option<String>,
@@ -64,7 +65,12 @@ enum Action {
 #[serde(tag = "command", content = "args", rename_all = "snake_case")]
 enum Request {
     Desktop {},
-    LinkedReview { #[serde(rename = "threadId")] thread_id: String },
+    LinkedReview {
+        #[serde(rename = "threadId")]
+        thread_id: String,
+        #[serde(rename = "sessionPath")]
+        session_path: Option<String>,
+    },
     ReadReviewFindings { id: String, #[serde(default)] offset: usize },
     ReviewActivity { #[serde(default)] watching: Vec<String> },
     AgentStatus {},
@@ -166,7 +172,10 @@ fn dispatch(data: &Path, request: Request, progress: impl Fn(&str, &str)) -> Res
             state["activity"] = output(active)?;
             Ok(state)
         }
-        Request::LinkedReview { thread_id } => output(review::linked_review(&db, &thread_id)?),
+        Request::LinkedReview { thread_id, session_path } => {
+            let path = session_path.as_deref().map(absolute_directory).transpose()?;
+            output(review::linked_review(&db, &thread_id, path.as_deref())?)
+        }
         Request::ReadReviewFindings { id, offset } => triage::read_findings(&db, &review::load(&db, &id)?, offset),
         Request::ReviewActivity { watching } => {
             let active = activity::list(&db, data)?;
@@ -412,6 +421,10 @@ fn save_feedback(review: &mut Review, feedback: FeedbackInput) -> Result<bool> {
 }
 
 fn validate_profile(repository: &Path, profile: &review::ReviewProfile) -> Result<()> {
+    if profile.service_tier.as_deref().is_some_and(|tier| !matches!(tier, "fast" | "priority")
+        || profile.provider.as_deref().is_some_and(|provider| provider != "codex")) {
+        return Err("Fast доступен только для поддерживаемых моделей Codex.".into());
+    }
     if env::var_os("READBACK_BB_REVIEW").is_some() {
         let invalid_provider = profile.provider.as_deref().is_some_and(|id| {
             id.is_empty() || id.len() > 128 || id.chars().any(|character| character.is_whitespace() || character.is_control())
@@ -432,11 +445,15 @@ fn validate_profile(repository: &Path, profile: &review::ReviewProfile) -> Resul
         None => supported.is_empty(),
     };
     if !valid_effort { return Err("Уровень рассуждения недоступен для выбранной модели.".into()); }
+    if profile.service_tier.as_deref().is_some_and(|tier| !model.supports_fast(tier)) {
+        return Err("Fast недоступен для выбранной модели Codex.".into());
+    }
     Ok(())
 }
 
 fn create_review(data: &Path, db: &Connection, input: ReviewInput) -> Result<Review> {
     let (task, task_instruction) = brief::input(&input.task, input.task_is_instruction)?;
+    let session_path = input.session_path.as_deref().map(absolute_directory).transpose()?;
     if input.bb_thread_id.as_ref().is_some_and(|id| id.is_empty() || id.len() > 128 ||
         !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')) {
         return Err("Некорректный идентификатор исходной сессии.".into());
@@ -445,7 +462,7 @@ fn create_review(data: &Path, db: &Connection, input: ReviewInput) -> Result<Rev
         let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false)
             .open(data.join(format!("bb-review-{thread_id}.lock"))).map_err(|error| error.to_string())?;
         lock.try_lock().map_err(|_| "Ревью этой сессии уже создаётся. Повторите попытку после завершения.")?;
-        if let Some(id) = review::linked_review(db, thread_id)? {
+        if let Some(id) = review::linked_review(db, thread_id, session_path.as_deref())? {
             return review::load(db, &id);
         }
         Some(lock)
@@ -463,6 +480,11 @@ fn create_review(data: &Path, db: &Connection, input: ReviewInput) -> Result<Rev
         return Err("Команда проверки не читается. Проверьте кавычки.".into());
     }
     let repository = review::find_project(db, &input.project)?;
+    let scope = session_path.as_ref().map(|path| {
+        path.strip_prefix(&repository)
+            .map(Path::to_owned)
+            .map_err(|_| "Рабочая папка сессии находится вне выбранного Git-репозитория.")
+    }).transpose()?.filter(|path| !path.as_os_str().is_empty());
     if let Some(profile) = &input.profile { validate_profile(&repository, profile)?; }
     let id = Uuid::new_v4().to_string();
     let mut agent = Workspace::open(&repository, data)?;
@@ -473,12 +495,14 @@ fn create_review(data: &Path, db: &Connection, input: ReviewInput) -> Result<Rev
         input.source_branch.as_deref(),
         input.target_branch.as_deref(),
     )?;
+    let base = agent.scoped_tree(&repository, &workspace.base, scope.as_deref())?;
     let review = Review {
         profile: input.profile,
         id,
         repository,
         worktree: workspace.worktree,
-        base: workspace.base,
+        scope,
+        base,
         source_head: Some(workspace.head),
         source_branch: input.source_branch,
         target_branch: input.target_branch,
@@ -493,7 +517,15 @@ fn create_review(data: &Path, db: &Connection, input: ReviewInput) -> Result<Rev
         legacy_pushed: false,
         error: None,
     };
-    review::save(db, &review)?;
+    let save = if review.scope.is_some() {
+        agent.retain(&review, "base", &review.base).and_then(|_| review::save(db, &review))
+    } else {
+        review::save(db, &review)
+    };
+    if let Err(error) = save {
+        let _ = agent.discard(&review);
+        return Err(error);
+    }
     Ok(review)
 }
 
@@ -844,6 +876,82 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "run with READBACK_BB_REVIEW=1 to use local Git without Codex"]
+    fn bb_review_keeps_only_the_session_folder_in_its_snapshots() {
+        let temporary = TestDir::new();
+        let repo = temporary.0.join("mono");
+        let service = repo.join("services/a");
+        let neighbor = repo.join("services/aa");
+        fs::create_dir_all(&service).unwrap();
+        fs::create_dir_all(&neighbor).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "Readback Test"]);
+        git(&repo, &["config", "user.email", "readback@example.invalid"]);
+        git(&repo, &["config", "commit.gpgSign", "false"]);
+        git(&repo, &["config", "core.hooksPath", "/dev/null"]);
+        for path in [&service, &neighbor] {
+            fs::write(path.join("tracked.txt"), "base\n").unwrap();
+        }
+        git(&repo, &["add", "--all"]);
+        git(&repo, &["commit", "-qm", "Base"]);
+        git(&repo, &["switch", "-qc", "feature"]);
+        for path in [&service, &neighbor] {
+            fs::write(path.join("tracked.txt"), "changed\n").unwrap();
+        }
+        git(&repo, &["commit", "-qam", "Changes in both services"]);
+        let data = temporary.0.join("state");
+        let db = review::open(&data).unwrap();
+        let project = dispatch(&data, Request::AddProject {
+            path: service.to_string_lossy().into_owned(),
+        }, |_, _| {}).unwrap();
+        let repository = fs::canonicalize(&repo).unwrap();
+        assert_eq!(project, json!(repository));
+        let input = |mode, session_path, thread: &str| ReviewInput {
+            profile: None,
+            project: repository.to_string_lossy().into_owned(),
+            task: "Проверь изменения сервиса.".into(),
+            task_is_instruction: false,
+            bb_thread_id: Some(thread.into()),
+            session_path,
+            check_command: String::new(),
+            source_branch: Some("refs/heads/feature".into()),
+            target_branch: Some("refs/heads/main".into()),
+            mode,
+        };
+        let path = Some(service.to_string_lossy().into_owned());
+        let thread = "fixture_bb_review";
+        let old = create_review(&data, &db, input(WorkspaceMode::Commits, None, thread)).unwrap();
+        let scoped = create_review(&data, &db, input(WorkspaceMode::Commits, path.clone(), thread)).unwrap();
+        assert_ne!(old.id, scoped.id);
+        assert_eq!(scoped.scope.as_deref(), Some(Path::new("services/a")));
+        assert_eq!(
+            review::linked_review(&db, thread, Some(&fs::canonicalize(&service).unwrap())).unwrap(),
+            Some(scoped.id.clone())
+        );
+        assert_eq!(create_review(&data, &db, input(WorkspaceMode::Commits, path.clone(), thread)).unwrap().id, scoped.id);
+        assert!(review::load(&db, &old.id).is_ok());
+
+        let mut workspace = Workspace::open(&repository, &data).unwrap();
+        let tree = workspace.snapshot(&scoped).unwrap();
+        assert_eq!(workspace.files(&repository, &scoped.base, &tree).unwrap(), ["services/a/tracked.txt"]);
+        assert_eq!(git(&repository, &["ls-tree", "-r", "--name-only", &tree]), "services/a/tracked.txt");
+
+        let local = create_review(&data, &db, input(WorkspaceMode::Local, path.clone(), "fixture_local")).unwrap();
+        fs::write(neighbor.join("untracked.txt"), "outside\n").unwrap();
+        assert_eq!(workspace.snapshot(&local).unwrap(), tree);
+        assert!(!workspace.has_working_changes(&local, &tree).unwrap());
+        fs::remove_dir_all(&service).unwrap();
+        let deleted = workspace.snapshot(&local).unwrap();
+        assert_eq!(workspace.files(&repository, &tree, &deleted).unwrap(), ["services/a/tracked.txt"]);
+
+        fs::create_dir_all(&service).unwrap();
+        let worktree = create_review(&data, &db, input(WorkspaceMode::Worktree, path, "fixture_worktree")).unwrap();
+        fs::write(worktree.worktree.join("services/a/new.txt"), "inside\n").unwrap();
+        let edited = workspace.snapshot(&worktree).unwrap();
+        assert_eq!(workspace.files(&repository, &tree, &edited).unwrap(), ["services/a/new.txt"]);
+    }
+
+    #[test]
     #[ignore = "starts independent local Codex reviews on a disposable repository"]
     fn independent_overhead_and_delete() {
         let temporary = TestDir::new();
@@ -869,6 +977,7 @@ mod tests {
             task: "Одна процентная скидка для цены.".into(),
             task_is_instruction: false,
             bb_thread_id: None,
+            session_path: None,
             check_command: String::new(),
             source_branch: Some("refs/heads/main".into()),
             target_branch: None,
@@ -1050,6 +1159,7 @@ mod tests {
         let mut session = Review {
             profile: None,
             id, repository: repo.clone(), worktree: work.worktree, base: work.base,
+            scope: None,
             source_head: Some(work.head), source_branch: Some("refs/heads/promo".into()),
             target_branch: Some("refs/heads/main".into()), mode: WorkspaceMode::Worktree,
             task_instruction: None,

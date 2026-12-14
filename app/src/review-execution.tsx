@@ -13,12 +13,19 @@ export function useReviewExecution(api: ReadbackApi, project: string, busy: bool
   const [catalog, setCatalog] = useState<{ provider: ReviewProvider; models: ReviewModel[]; error: string }>();
   const [modelId, setModelId] = useState("");
   const [effortChoice, setEffortChoice] = useState("");
+  const [fastChoice, setFastChoice] = useState<boolean>();
   const [catalogAttempt, retryCatalog] = useState(0);
   const models = catalog?.provider === provider ? catalog?.models ?? [] : [];
   const catalogError = catalog?.provider === provider ? catalog?.error ?? "" : "";
   const importedModel = (!api.reviewProviders || defaults?.provider === provider)
     ? models.find((item) => item.model === defaults?.model) : undefined;
   const model = models.find((item) => item.model === modelId) ?? importedModel ?? models.find((item) => item.isDefault) ?? models[0];
+  const tiers = provider === "codex" ? [
+    ...(model?.supportedServiceTiers ?? model?.serviceTiers ?? []).map(({ id }) => id),
+    ...(model?.additionalSpeedTiers ?? []),
+  ] : [];
+  const fastTier = tiers.includes("fast") ? "fast" : tiers.find((tier) => tier === "priority");
+  const fast = Boolean(fastTier && (fastChoice ?? (importedModel && defaults?.service_tier)));
   const levels = model?.supportedReasoningEfforts.map((item) => item.reasoningEffort) ?? [];
   const requestedEffort = effortChoice || (!modelId && importedModel ? defaults?.effort ?? "" : "");
   const effort = levels.includes(requestedEffort) ? requestedEffort
@@ -28,7 +35,7 @@ export function useReviewExecution(api: ReadbackApi, project: string, busy: bool
   const canUseBbDefaults = Boolean(api.reviewProviders && provider && catalog?.provider === provider && !models.length);
   const bbDefaults = canUseBbDefaults && defaults?.provider === provider ? defaults : undefined;
   const profile: ReviewProfile | null | undefined = model
-    ? { ...(api.reviewProviders && {provider}), model: model.model, effort: effort ?? null }
+    ? { ...(api.reviewProviders && {provider}), model: model.model, effort: effort ?? null, ...(fast && { service_tier: fastTier }) }
     : canUseBbDefaults ? { provider, model: bbDefaults?.model ?? "", effort: bbDefaults?.effort ?? null }
     : canUseCodexDefaults && catalogError ? null : undefined;
 
@@ -56,7 +63,7 @@ export function useReviewExecution(api: ReadbackApi, project: string, busy: bool
           options={ids.length ? ids.map((id) => ({value: id, label: providers?.labels?.[id] ?? reviewProviderNames[id] ?? id}))
             : [{value: "", label: providers ? "Нет доступных провайдеров" : "Загружаем провайдеров…"}]}
           disabled={busy || !ids.length} onChange={(id) => {
-            if (isReviewProvider(id)) { setProviderChoice(id); setModelId(""); setEffortChoice(""); }
+            if (isReviewProvider(id)) { setProviderChoice(id); setModelId(""); setEffortChoice(""); setFastChoice(false); }
           }} />
         {providers?.notice && <small className="quiet" role="status">{providers.notice}</small>}
         {preferred && providers && !ids.some((id) => id === preferred) &&
@@ -71,6 +78,9 @@ export function useReviewExecution(api: ReadbackApi, project: string, busy: bool
           options={levels.length ? levels.map((value) => ({ value, label: value }))
             : [{ value: "", label: model ? "Задаёт модель" : canUseBbDefaults ? bbDefaults?.effort || "Из настроек bb" : catalogError ? canUseCodexDefaults ? "Из настроек Codex" : "Уровни недоступны" : "Загружаем уровни…" }]}
           disabled={busy || !levels.length} onChange={setEffortChoice} />
+        {fastTier && <ReviewPicker kind="speed" label="Скорость Codex" value={fast ? "fast" : ""}
+          options={[{ value: "", label: "Из настроек Codex" }, { value: "fast", label: "Fast · 1,5×", hint: "Повышенный расход лимита" }]}
+          disabled={busy} onChange={(value) => setFastChoice(value === "fast")} />}
       </div>
       {api.reviewProviders && defaults?.model && defaults.provider === provider && !modelId && models.length > 0 && !importedModel &&
         <small className="quiet">Модели {defaults.model} нет среди доступных в bb. Выберите доступную модель.</small>}

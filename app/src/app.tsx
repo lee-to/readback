@@ -40,7 +40,7 @@ function reviewTask(review: Review) {
 function executionLabel(profile?: ReviewProfile | null) {
   if (!profile) return "Настройки по умолчанию";
   const provider = profile.provider && (reviewProviderNames[profile.provider] ?? profile.provider);
-  return [provider, profile.model, profile.effort].filter(Boolean).join(" · ");
+  return [provider, profile.model, profile.effort, profile.service_tier && "Fast"].filter(Boolean).join(" · ");
 }
 
 function preparationFailure(error: string, inBb: boolean) {
@@ -883,6 +883,7 @@ export function App({ api, TaskMarkdown, onHandoff, onReturnToBb, initialReview,
                   {api.reviewProviders && profile.provider && <span>{stageProfiles ? "Критическая проверка" : "Провайдер"} <code>{reviewProviderNames[profile.provider] ?? profile.provider}</code></span>}
                   <span>Модель <code>{profile.model || "по умолчанию в bb"}</code></span>
                   <span>Уровень рассуждения <code>{profile.effort ?? "задаёт модель"}</code></span>
+                  {profile.service_tier && <span>Скорость <code>Fast</code></span>}
                 </> : revision ? "Модель и уровень рассуждения для этой версии не записаны." : api.reviewProviders ? "Модель и уровень рассуждения будут указаны в отчёте ревью." : "Модель и уровень рассуждения из настроек Codex."}
                 </div>
                 {stageProfiles && <details className="task-details review-stage-profiles"><DisclosureSummary>Модели по этапам</DisclosureSummary>

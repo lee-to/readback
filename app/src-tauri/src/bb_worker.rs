@@ -17,6 +17,7 @@ pub struct Worker<'a> {
     profile: Option<ReviewProfile>,
     repository: PathBuf,
     worktree: PathBuf,
+    session_path: Option<PathBuf>,
     origin: Option<String>,
     mode: WorkspaceMode,
     earlier: Option<(String, String)>,
@@ -33,6 +34,7 @@ impl<'a> Worker<'a> {
             profile: profile.filter(|profile| profile.provider.is_some()).cloned(),
             repository: review.repository.clone(),
             worktree: review.worktree.clone(),
+            session_path: review.scope.as_ref().map(|_| review.session_path(&review.repository)),
             origin: review.bb_thread_id.clone(),
             mode: review.mode,
             earlier: None,
@@ -71,7 +73,8 @@ impl<'a> Worker<'a> {
             .map_err(|error| error.to_string())?;
         let profile = self.profile.as_ref();
         let request = json!({"key":key,"repository":self.repository,"worktree":self.worktree,"threadId":self.origin,
-            "provider":profile.and_then(|p| p.provider.as_deref()),"model":profile.map(|p| &p.model),"effort":profile.and_then(|p| p.effort.as_deref()),"prompt":prompt});
+            "sessionPath":self.session_path,"provider":profile.and_then(|p| p.provider.as_deref()),"model":profile.map(|p| &p.model),
+            "effort":profile.and_then(|p| p.effort.as_deref()),"serviceTier":profile.and_then(|p| p.service_tier.as_deref()),"prompt":prompt});
         let bytes = request.to_string();
         if bytes.len() + 1 > 1024 * 1024 {
             return Err("Контекст ревью слишком большой для передачи в bb.".into());
@@ -143,7 +146,9 @@ impl ReviewAgent for Worker<'_> {
         _: TurnMode,
         _: &dyn Fn(&str),
     ) -> Result<String> {
-        let source = if self.mode == WorkspaceMode::Commits {
+        let source = if self.session_path.is_some() {
+            "Область ревью ограничена папкой исходной сессии. Используй переданные Git-снимки и diff между ними как источник файлов этой области."
+        } else if self.mode == WorkspaceMode::Commits {
             "Рабочая папка может быть на другой ветке. Читай файлы выбранной версии через git show <snapshot>:<path>."
         } else {
             "Можно читать весь репозиторий, искать зависимости и изучать существующие тесты. Для ссылок на код используй указанный Git-снимок."

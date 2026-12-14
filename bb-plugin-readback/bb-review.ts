@@ -1,6 +1,6 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { realpath } from "node:fs/promises";
-import { basename, normalize } from "node:path";
+import { basename, isAbsolute, normalize, relative, sep } from "node:path";
 import { createServer, type Socket } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
@@ -10,10 +10,12 @@ const execution = z.object({
   provider: z.string().min(1).max(128).regex(/^\S+$/).nullable(),
   model: z.string().trim().max(256).nullable(),
   effort: z.string().trim().min(1).max(100).nullable(),
+  serviceTier: z.enum(["fast", "priority"]).nullish(),
 });
 const engineRequest = execution.extend({
   key: z.string(), repository: z.string().min(1).max(4096), worktree: z.string().min(1).max(4096),
-  threadId: z.string().min(1).max(128).nullable(), prompt: z.string().min(1).max(500_000),
+  threadId: z.string().min(1).max(128).nullable(), sessionPath: z.string().min(1).max(4096).nullish(),
+  prompt: z.string().min(1).max(500_000),
 });
 const maxBytes = 1024 * 1024;
 
@@ -29,7 +31,7 @@ export function bbReview(bb: BbPluginApi) {
   const creatingProjects = new Map<string, Promise<string>>();
   const { sdk } = bb;
 
-  async function localProject(repository: string, threadId?: string | null, signal?: AbortSignal) {
+  async function localProject(repository: string, threadId?: string | null, signal?: AbortSignal, sessionPath?: string | null) {
     const [path, { primaryHostId: hostId }, projects] = await Promise.all([
       realpath(repository), sdk.system.config({ signal }), sdk.projects.list({ signal }),
     ]);
@@ -38,8 +40,14 @@ export function bbReview(bb: BbPluginApi) {
     if (threadId) {
       const thread = await sdk.threads.get({ threadId, include: "environment", signal }).catch(() => null);
       if (thread && "environment" in thread && thread.environment?.hostId === hostId && thread.environment.path &&
-          await matchesPath(thread.environment.path) && projects.some((project) => project.id === thread.projectId && project.kind !== "personal")) {
-        return { hostId, path, projectId: thread.projectId, originThreadId: thread.id, originProviderId: thread.providerId };
+          projects.some((project) => project.id === thread.projectId && project.kind !== "personal")) {
+        const environmentPath = thread.environment.path;
+        const originPath = pathKey(await realpath(environmentPath).catch(() => environmentPath));
+        const child = relative(pathKey(path), originPath);
+        const insideRepository = child !== ".." && !child.startsWith(".." + sep) && !isAbsolute(child);
+        if (insideRepository && (!sessionPath || originPath === pathKey(sessionPath))) {
+          return { hostId, path, projectId: thread.projectId, originThreadId: thread.id, originProviderId: thread.providerId };
+        }
       }
     }
     const matches = (await Promise.all(projects.map(async (project) => {
@@ -71,7 +79,7 @@ export function bbReview(bb: BbPluginApi) {
 
   async function review(request: z.infer<typeof engineRequest>, signal: AbortSignal) {
     const [{ hostId, path, projectId: existing, originThreadId, originProviderId }, worktree] = await Promise.all([
-      localProject(request.repository, request.threadId, signal), realpath(request.worktree),
+      localProject(request.repository, request.threadId, signal, request.sessionPath), realpath(request.worktree),
     ]);
     signal.throwIfAborted();
     let projectId = existing;
@@ -94,6 +102,7 @@ export function bbReview(bb: BbPluginApi) {
       environment: { type: "host", hostId, workspace: { type: "unmanaged", path: worktree } },
       providerId: request.provider ?? originProviderId ?? undefined, model: request.model || defaults?.model || undefined,
       reasoningLevel: request.effort ?? defaults?.reasoningLevel ?? undefined,
+      serviceTier: request.serviceTier ?? undefined,
       visibility: "hidden", title: "Проверка Readback", prompt: request.prompt,
     });
     const threadId = thread.id;

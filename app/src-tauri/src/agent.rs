@@ -56,8 +56,23 @@ pub struct Model {
     is_default: bool,
     default_reasoning_effort: String,
     pub supported_reasoning_efforts: Vec<EffortOption>,
+    #[serde(default)]
+    pub service_tiers: Vec<ServiceTier>,
+    #[serde(default)]
+    pub additional_speed_tiers: Vec<String>,
 }
 
+#[derive(Deserialize, Serialize)]
+pub struct ServiceTier {
+    pub id: String,
+}
+
+impl Model {
+    pub fn supports_fast(&self, tier: &str) -> bool {
+        self.service_tiers.iter().any(|option| option.id == tier)
+            || self.additional_speed_tiers.iter().any(|option| option == tier)
+    }
+}
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EffortOption {
@@ -326,6 +341,9 @@ impl ReviewAgent for Codex<'_> {
             if let Some(effort) = &profile.effort {
                 params["config"]["model_reasoning_effort"] = json!(effort);
             }
+            if let Some(tier) = &profile.service_tier {
+                params["serviceTier"] = json!(tier);
+            }
         }
         let started = self.call("thread/start", params, Duration::from_secs(35))?;
         if self.profile.is_none() && !matches!(mode, TurnMode::Overhead) {
@@ -333,6 +351,8 @@ impl ReviewAgent for Codex<'_> {
                 provider: None,
                 model: model.to_owned(),
                 effort: started["reasoningEffort"].as_str().map(str::to_owned),
+                service_tier: started["serviceTier"].as_str()
+                    .filter(|tier| matches!(*tier, "fast" | "priority")).map(str::to_owned),
             });
         }
         started["thread"]["id"]
@@ -367,6 +387,7 @@ impl ReviewAgent for Codex<'_> {
         if let Some(profile) = &self.profile {
             params["model"] = json!(profile.model);
             if let Some(effort) = &profile.effort { params["effort"] = json!(effort); }
+            if let Some(tier) = &profile.service_tier { params["serviceTier"] = json!(tier); }
         } else if matches!(mode, TurnMode::Overhead) {
             params["effort"] = json!("low");
         }

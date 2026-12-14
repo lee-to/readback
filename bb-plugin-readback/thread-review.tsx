@@ -64,14 +64,34 @@ export function ThreadReview({ threadId, render }: {
       const selected = launchSelections.get(threadId) ?? liveSelection.current;
       launchSelections.delete(threadId);
       if (linked.status === "error") throw new Error(linked.error);
-      if (linked.status === "done" && typeof linked.data === "string" && linked.data !== missingReview.current) {
-        setState({ reviewId: linked.data });
-        return;
-      }
-      const [thread, config] = await Promise.all([
+      const linkedId = linked.status === "done" && typeof linked.data === "string" && linked.data !== missingReview.current
+        ? linked.data : undefined;
+      const context = await Promise.all([
         sdk.threads.get({ threadId, include: "environment", signal }),
         sdk.system.config({ signal }),
-      ]);
+      ]).catch((error: unknown) => {
+        if (linkedId) return null;
+        throw error;
+      });
+      if (signal.aborted) return;
+      const environment = context && "environment" in context[0] ? context[0].environment : undefined;
+      const sessionPath = environment?.path && environment.isGitRepo && environment.status === "ready" &&
+        environment.lifecycle.phase === "active" && environment.hostId === context?.[1].primaryHostId ? environment.path : undefined;
+      if (linkedId && !sessionPath) {
+        setState({ reviewId: linkedId });
+        return;
+      }
+      if (!context) return;
+      const [thread, config] = context;
+      if (linkedId && sessionPath) {
+        const scoped = await rpc.call("invoke", { command: "linked_review", args: { threadId, sessionPath } });
+        if (signal.aborted) return;
+        if (scoped.status === "error") throw new Error(scoped.error);
+        if (scoped.status === "done" && typeof scoped.data === "string" && scoped.data !== missingReview.current) {
+          setState({ reviewId: scoped.data });
+          return;
+        }
+      }
       if (thread.originPluginId === "readback") {
         const metadata = await sdk.threads.getPluginMetadata({ threadId, signal });
         let reviewId = typeof metadata.reviewId === "string" && metadata.reviewId ? metadata.reviewId : undefined;
@@ -91,7 +111,6 @@ export function ThreadReview({ threadId, render }: {
           return;
         }
       }
-      const environment = "environment" in thread ? thread.environment : undefined;
       if (!environment?.path || !environment.isGitRepo || environment.status !== "ready" || environment.lifecycle.phase !== "active") {
         throw new Error("У этой сессии нет доступной рабочей папки с Git-репозиторием.");
       }

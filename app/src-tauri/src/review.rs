@@ -354,6 +354,8 @@ pub struct ReviewProfile {
     pub provider: Option<String>,
     pub model: String,
     pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -410,6 +412,8 @@ pub struct Review {
     pub id: String,
     pub repository: PathBuf,
     pub worktree: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<PathBuf>,
     pub base: String,
     #[serde(default)]
     pub source_head: Option<String>,
@@ -435,6 +439,10 @@ pub struct Review {
 }
 
 impl Review {
+    pub fn session_path(&self, root: &Path) -> PathBuf {
+        root.join(self.scope.as_deref().unwrap_or(Path::new("")))
+    }
+
     pub fn head(&self) -> &str {
         self.source_head.as_deref().unwrap_or(&self.base)
     }
@@ -573,11 +581,21 @@ pub fn add_project(db: &Connection, repository: &str) -> Result<()> {
     transaction.commit().map_err(|error| error.to_string())
 }
 
-pub fn linked_review(db: &Connection, thread_id: &str) -> Result<Option<String>> {
-    db.query_row(
-        "SELECT id FROM reviews WHERE json_extract(document, '$.bb_thread_id') = ?1 ORDER BY rowid DESC LIMIT 1",
-        [thread_id], |row| row.get(0),
-    ).optional().map_err(|error| error.to_string())
+pub fn linked_review(db: &Connection, thread_id: &str, session_path: Option<&Path>) -> Result<Option<String>> {
+    let mut statement = db.prepare(
+        "SELECT id, json_extract(document, '$.repository'), json_extract(document, '$.scope')
+         FROM reviews WHERE json_extract(document, '$.bb_thread_id') = ?1 ORDER BY rowid DESC",
+    ).map_err(|error| error.to_string())?;
+    let rows = statement.query_map([thread_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?))
+    }).map_err(|error| error.to_string())?;
+    for row in rows {
+        let (id, repository, scope) = row.map_err(|error| error.to_string())?;
+        if session_path.is_none_or(|path| path == Path::new(&repository).join(scope.as_deref().unwrap_or(""))) {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
 }
 
 pub fn save(db: &Connection, review: &Review) -> Result<()> {
