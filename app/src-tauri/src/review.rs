@@ -405,6 +405,14 @@ pub enum WorkspaceMode {
     Worktree,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewMode {
+    #[default]
+    Full,
+    Immersion,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Review {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -423,6 +431,8 @@ pub struct Review {
     pub target_branch: Option<String>,
     #[serde(default)]
     pub mode: WorkspaceMode,
+    #[serde(default)]
+    pub review_mode: ReviewMode,
     pub task: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_instruction: Option<String>,
@@ -439,6 +449,13 @@ pub struct Review {
 }
 
 impl Review {
+    pub fn require_full_review(&self) -> Result<()> {
+        match self.review_mode {
+            ReviewMode::Full => Ok(()),
+            ReviewMode::Immersion => Err("Это действие доступно в режиме «Полное ревью».".into()),
+        }
+    }
+
     pub fn session_path(&self, root: &Path) -> PathBuf {
         root.join(self.scope.as_deref().unwrap_or(Path::new("")))
     }

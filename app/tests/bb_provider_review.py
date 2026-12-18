@@ -17,12 +17,30 @@ def report(fields, prompt):
         assert 'MCP' in prompt and 'Markdown' in prompt
         if 'DEMO-0' in prompt:
             return {'source': '', 'brief': 'One coupon', 'error': ''}
+        if 'DEMO-2' in prompt:
+            assert 'DEMO-1' in prompt and 'прочитай каждую' in prompt
+            return {'source': 'DEMO-1, DEMO-2', 'brief': '# DEMO-1\nOne coupon\n\n# DEMO-2\nCancel the order', 'error': ''}
         return {'source': 'DEMO-1', 'brief': '# Задача\n\n- One coupon', 'error': ''}
     if 'items' in fields:
-        assert 'Не открывай файлы' in prompt
+        assert 'не открывай файлы' in prompt.lower()
+        if 'questions' not in fields:
+            assert '"source_instruction"' in prompt and 'отдельную тему для каждой задачи' in prompt
+            return {'items': [
+                {'id': 'R1', 'title': 'DEMO-1 · Купон', 'quote': 'One coupon', 'criterion': 'Правило использования купона'},
+                {'id': 'R2', 'title': 'DEMO-2 · Отмена', 'quote': 'Cancel the order', 'criterion': 'Как отменить заказ'},
+            ]}
         result = {'items': [{'id': 'R1', 'title': 'Single coupon', 'quote': 'One coupon',
                              'criterion': 'Order accepts one coupon'}], 'questions': []}
     elif 'requirements' in fields:
+        if 'summary' in fields:
+            assert 'Читай файлы выбранной версии через git show' in prompt
+            assert 'не включай посторонние изменения' in prompt
+            return {'summary': 'Купон и отмена заказа', 'decisions': [], 'steps': [], 'requirements': [
+                {'block': {'id': 'R1', 'text': 'Купон', 'implementation': 'Проверяется купон.',
+                           'anchors': [anchor], 'source_explanations': ['Правило купона.']}, 'dependencies': []},
+                {'block': {'id': 'R2', 'text': 'Отмена', 'implementation': 'Заказ можно отменить.',
+                           'anchors': [{'path': 'order.txt', 'line': 2}], 'source_explanations': ['Правило отмены.']}, 'dependencies': []},
+            ]}
         assert 'Можно читать весь репозиторий' in prompt and 'Данные Git-снимка:' not in prompt
         result = {'requirements': [{'block': {'id': 'R1', 'text': 'Single coupon', 'status': 'implemented',
                    'implementation': 'Checks the coupon.', 'anchors': [anchor], 'source_explanations': ['Checks the rule.']},
@@ -49,6 +67,7 @@ def report(fields, prompt):
 
 
 switch_calls = []
+immersion_calls = []
 critical_started = threading.Event()
 allow_failure = threading.Event()
 
@@ -74,6 +93,9 @@ class BbWorker(socketserver.StreamRequestHandler):
                 assert allow_failure.wait(12), 'timed out waiting for a changed profile'
                 self.wfile.write(b'{"error":"fixture critical stage failed"}\n')
                 return
+        elif thread_id == 'immersion-thread':
+            assert profile == ('pi', 'pi-test', 'medium')
+            immersion_calls.append(next(field for field in ('brief', 'items', 'requirements') if field in fields))
         else:
             assert thread_id in {'original-thread', 'legacy-thread'}
             expected = ('pi', 'pi-test', 'medium') if thread_id == 'original-thread' else (None, None, None)
@@ -183,6 +205,27 @@ def test(engine, port):
         assert not rerun['error'] and len(rerun['revisions']) == 2, rerun['error']
         assert rerun['revisions'][-1]['profile'] == agy
         assert 'stage_profiles' not in rerun['revisions'][-1]['layers']
+        git('switch', '-qc', 'feature/tasks')
+        file.write_text('one coupon\ncancellation in feature branch\n')
+        git('-c', 'user.name=Readback test', '-c', 'user.email=test@example.invalid', 'commit', '-qam', 'Two tasks')
+        git('switch', '-q', 'main')
+        file.write_text('one coupon\n')
+        immersion = call('create_review', input={
+            'project': project, 'reviewMode': 'immersion', 'mode': 'commits',
+            'sourceBranch': 'refs/heads/feature/tasks', 'targetBranch': 'refs/heads/main', 'checkCommand': '',
+            'task': 'Загрузи DEMO-1 и DEMO-2 из Jira.', 'taskIsInstruction': True,
+            'profile': profile, 'bbThreadId': 'immersion-thread',
+        })
+        immersion = call('run_review', id=immersion['id'])
+        assert not immersion['error'], immersion['error']
+        assert immersion_calls == ['brief', 'items', 'requirements']
+        revision = immersion['revisions'][0]
+        assert [topic['text'].split(' · ')[0] for topic in revision['report']['requirements']] == ['DEMO-1', 'DEMO-2']
+        assert any(source['verified'] and 'cancellation in feature branch' in source['excerpt'] for source in revision['sources'])
+        assert git('symbolic-ref', 'HEAD').strip() == 'refs/heads/main'
+        assert git('status', '--porcelain') == before and file.read_text() == 'one coupon\n'
+        assert call('overhead', id=immersion['id'], revision=revision['id'], ensure=False) == []
+        print('Immersion loaded both tasks and used code from the selected branch without switching the checkout.')
         print('Provider changes survived an active run, resumed stage three, and were used for both follow-up and full re-review.')
         print(f"{profile['provider']} fetched requirements, review and rechecks passed without Codex or changes to the checkout.")
 

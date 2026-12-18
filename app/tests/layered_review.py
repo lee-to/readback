@@ -80,6 +80,8 @@ def turn(params, original_prompt):
     anchor = {"path": "promo.txt", "line": 1}
     question = {"block": "R1", "text": "Allow a cancelled order to reuse the code?"}
     if "items" in fields:
+        if "questions" not in fields:
+            return {"items": [{"id": "R1", "title": "Rule", "quote": ctx["task"], "criterion": "How it works"}]}
         gate = os.environ.get("READBACK_TEST_GATE")
         if gate:
             for _ in range(300):
@@ -98,7 +100,7 @@ def turn(params, original_prompt):
         assert ctx["finding"]["text"] and ctx["snapshot"] and "original_block" in ctx
         return {"scope":"within", "scope_reason":"The rule requires one use.", "cost":"proportionate",
                 "cost_reason":"Guarding one write is sufficient.", "next_step":"Enforce the existing rule."}
-    if ctx["previous_snapshot"]:
+    if ctx["previous_snapshot"] and "summary" not in fields:
         [answer] = ctx["engineer_answers"]
         assert answer["id"] and answer["revision"] >= 1
         assert (answer["block"], answer["question"], answer["answer"]) == ("R1", question["text"], "Allow after cancellation")
@@ -108,11 +110,26 @@ def turn(params, original_prompt):
         if retry:
             assert 'Повторяющийся ID "R1"' in current_prompt
         decision_id = "R1" if os.environ.get("READBACK_TEST_REPAIR") and not retry else "D1"
-        return {"requirements": [{"dependencies": [], "block":{"id": "R1", "text": "One use", "status": "implemented", "implementation": "Checks the journal", "anchors": [anchor], "source_explanations": ["The journal records the first use."]}}],
+        mapped = {"requirements": [{"dependencies": [], "block":{"id": "R1", "text": "One use", "status": "implemented", "implementation": "Checks the journal", "anchors": [anchor], "source_explanations": ["The journal records the first use."]}}],
                 "decisions": [{"dependencies":[{"from": "Checkout", "relation": "reads", "to": "Journal", "anchors": [anchor]}], "block":{"id": decision_id, "requirement": "R1", "title": "Journal", "reason": "Audit",
                                "reason_origin": "documented", "reason_anchors": [{"path": "missing", "line": 6}],
                                "related_requirements": [], "tradeoff": "One write", "anchors": [anchor]}}],
                 "steps": []}
+        if "summary" in fields:
+            assert "status" not in schema["$defs"]["Requirement"]["properties"]
+            del mapped["requirements"][0]["block"]["status"]
+            mapped["summary"] = "Checkout checks the journal before using the code."
+            mapped["steps"] = [
+                {"dependencies": [], "block": {
+                    "id":"S1", "requirement":"R1", "title":"Read journal",
+                    "effect":"Check prior use", "next":[{"to":"S2", "label":"Unused"}], "anchors":[anchor],
+                }},
+                {"dependencies": [], "block": {
+                    "id":"S2", "requirement":"R1", "title":"Record first use",
+                    "effect":"Update journal", "next":[], "anchors":[anchor],
+                }},
+            ]
+        return mapped
     assert set(params["outputSchema"]["$defs"]["Risk"]["properties"]["block"]["enum"]) == {"R1", "D1"}
     assert "risks" in fields and ctx["map"]["decisions"][0]["id"] == "D1"
     assert "quality" in fields and all(term in original_prompt for term in ("DRY", "YAGNI", "KISS", "Scope"))
@@ -424,6 +441,33 @@ def smoke(executable):
         stage_trace.unlink()
         assert not call("run_review", id=changed["id"])["data"]["error"]
         assert [a["stage"] for a in attempts()] == ["intent", "map", "critique"], attempts()
+        assert changed["review_mode"] == "full"
+
+        immersion = call("create_review", input={
+            "project":project, "task":"", "checkCommand":"ignored", "mode":"local",
+            "sourceBranch":"refs/heads/main", "reviewMode":"immersion", "bbThreadId":"immersion-fixture",
+        })["data"]
+        assert immersion["review_mode"] == "immersion" and immersion["task"] and not immersion["check_command"]
+        assert call("linked_review", threadId="immersion-fixture")["data"] == immersion["id"]
+        for _ in range(2):
+            stage_trace.unlink()
+            explored = call("run_review", id=immersion["id"])["data"]
+            assert not explored["error"], explored["error"]
+            assert [(a["stage"], a["retry"]) for a in attempts()] == [("intent", False), ("map", False)]
+            assert explored["thread"] == attempts()[-1]["thread"]
+            v = explored["revisions"][-1]
+            assert v["report"]["summary"] == "Checkout checks the journal before using the code."
+            assert v["report"]["decisions"][0]["id"] == "D1" and v["layers"]["dependencies"]
+            assert v["report"]["steps"][0]["next"] == [{"to":"S2", "label":"Unused"}]
+            assert any(source["verified"] for source in v["sources"])
+            assert not (v["report"]["scenarios"] or v["report"]["rechecks"] or v["layers"]["risks"]
+                        or v["layers"]["questions"] or explored["feedback"] or v["additional_review"])
+            assert "quality" not in v["layers"] and not v["check"]
+        assert len(explored["revisions"]) == 2
+        immersion_revision = {"id":immersion["id"], "revision":v["id"]}
+        assert call("overhead", **immersion_revision, ensure=False)["data"] == []
+        assert not call("find_more_issues", **immersion_revision)["ok"]
+        assert not call("prepare_findings", **immersion_revision)["ok"]
         del env["READBACK_TEST_STAGE_TRACE"]
         source_input = {"project":project,"profile":profile,"task":"Открой DEMO-1 в fixture-tasks.",
                       "taskIsInstruction":True,"bbThreadId":"original-bb-thread","checkCommand":"","sourceBranch":"refs/heads/main","targetBranch":None,"mode":"local"}
@@ -455,7 +499,7 @@ def smoke(executable):
         assert not loaded["error"], loaded["error"]
         assert loaded["task"] == "One use per customer." and loaded["revisions"]
         assert call("linked_review", threadId="wiki-bb-thread")["data"] == wiki["id"]
-        print("Review, correction on each stage, resume after 403, provider-neutral source selection, and linked review lookup passed.")
+        print("Full review, immersion with two stages, correction, resume after 403, source selection, and linked review lookup passed.")
 
 
 if __name__ == "__main__":

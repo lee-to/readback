@@ -70,9 +70,10 @@ export function LayerQuestions({ revision, blocks, actions }: { revision: Revisi
     block={q.block} text={q.text} answer={layers.answers[i]} historical={actions.historical} busy={actions.busy} onSubmit={(text) => actions.onAnswer(i, text)} />);
 }
 
-export function DecisionMap({ revision, decision, actions, linkedNotes, onOpen, onRequirement, results }: {
+export function DecisionMap({ revision, decision, actions, linkedNotes, onOpen, onRequirement, results, immersion }: {
   revision: Revision; decision: Decision; actions: LayerActions; results: BlockResults;
   linkedNotes: ReadonlySet<string>;
+  immersion: boolean;
   onOpen: (requirement: string, tab: DetailTab, block: string) => void;
   onRequirement: (id: string) => void;
 }) {
@@ -83,7 +84,7 @@ export function DecisionMap({ revision, decision, actions, linkedNotes, onOpen, 
     <div className="decision-root"><small>Решение · {decision.id}</small><strong>{decision.title}</strong></div>
     <div className="decision-edges">
       {parents.map((r) => <button className="layer-decision" type="button" key={r.id} onClick={() => onRequirement(r.id)}>
-        <small>Реализует требование · {r.id}</small>{r.text} <Icon name="navigate" /></button>)}
+        <small>{immersion ? "Тема" : "Реализует требование"} · {r.id}</small>{r.text} <Icon name="navigate" /></button>)}
       <LayerLinks revision={revision} blocks={new Set([decision.id])} actions={actions} linkedNotes={linkedNotes} />
       {tests.map((s) => <button key={s.id} className="layer-decision" type="button" onClick={() => onOpen(s.requirement, "tests", s.id)}>
         <small>Тестовый сценарий · {s.id}</small>{s.title} <Icon name="navigate" /></button>)}

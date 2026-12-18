@@ -23,6 +23,7 @@ import { basename, branchName, EditReviewTask, Projects, ReviewSetup } from "./p
 
 const tabs = { trace: "По ТЗ", behavior: "Поведение", decisions: "Решения", tests: "Тесты", quality: "Качество", issues: "Все замечания" };
 type Tab = keyof typeof tabs;
+const immersionTabs: Tab[] = ["trace", "behavior", "decisions"];
 
 type IncomingReview = { threadId: string; path: string; title: string; task: string; targetBranch: string | null; providerId?: string; profile?: ReviewProfile; returnToThread: () => void };
 type Route = { view: "projects" | "create-project" | "project"; project?: string; review?: string; createReview?: boolean; incoming?: IncomingReview };
@@ -43,20 +44,23 @@ function executionLabel(profile?: ReviewProfile | null) {
   return [provider, profile.model, profile.effort, profile.service_tier && "Fast"].filter(Boolean).join(" · ");
 }
 
-function preparationFailure(error: string, inBb: boolean) {
+function preparationFailure(error: string, inBb: boolean, immersion: boolean) {
   if (error.startsWith("Получение ТЗ · ")) {
-    return { title: "Не удалось получить ТЗ", detail: error.slice("Получение ТЗ · ".length) };
+    return { title: immersion ? "Не удалось загрузить задачи" : "Не удалось получить ТЗ", detail: error.slice("Получение ТЗ · ".length) };
   }
   if (error.startsWith("1/3")) {
     return { title: "Ревью остановилось на разборе ТЗ", detail: error.replace(/^1\/3 · /, "") };
   }
-  if (error.startsWith("2/3") || error.startsWith("3/3")) {
-    const stage = error.startsWith("2/3") ? "разборе изменений" : "критической проверке";
+  if (error.startsWith("1/2")) {
+    return { title: "Не удалось разобрать контекст", detail: error.replace(/^1\/2 · /, "") };
+  }
+  if (error.startsWith("2/2") || error.startsWith("2/3") || error.startsWith("3/3")) {
+    const stage = error.startsWith("3/3") ? "критической проверке" : "разборе изменений";
     const detail = error.includes("403 Forbidden") ? inBb
       ? "Провайдер ревью отклонил запрос (HTTP 403). Проверьте доступ к выбранному провайдеру в bb и продолжите ревью."
       : "Сервис Codex отклонил запрос (HTTP 403). Проверьте доступ к Codex и продолжите ревью."
-      : error.replace(/^[23]\/3 · [^.·]+(?: · |\. )/, "");
-    return { title: `Ревью остановилось на ${stage}`, detail, resume: true };
+      : error.replace(/^[23]\/[23] · [^.·]+(?: · |\. )/, "");
+    return { title: `${error.startsWith("2/2") ? "Погружение остановилось" : "Ревью остановилось"} на ${stage}`, detail, resume: true };
   }
   if (error.startsWith("Подготовка рабочей папки · ")) {
     return { title: "Не удалось открыть рабочую папку", detail: error.slice("Подготовка рабочей папки · ".length) };
@@ -65,7 +69,7 @@ function preparationFailure(error: string, inBb: boolean) {
 
 function stateOf(review: Review) {
   if (review.error) return "Нужно внимание";
-  if (review.revisions.length) return "На ревью";
+  if (review.revisions.length) return review.review_mode === "immersion" ? "Погружение готово" : "На ревью";
   return "Черновик";
 }
 
@@ -77,28 +81,34 @@ function selectedReview(project: string, reviews: Review[], activity: ReviewActi
 }
 
 const reviewStages = ["Разбор требований", "Разбор изменений", "Критическая проверка"];
+const immersionStages = ["Разбор контекста", "Разбор изменений"];
 const additionalStages = ["Подготовка контекста", "Поиск замечаний", "Сверка ссылок"];
 const additionalPhases: Record<string, number> = {
   "Ищем дополнительные проблемы": 0, "Запускаем отдельную проверку Codex": 1, "Запускаем отдельную проверку агента": 1,
   "Агент выполняет команду": 1, "Сверяем ссылки со снимком": 2,
 };
 
-function progressStage(message: string) {
-  const layer = /^([1-3])\/3 · /.exec(message);
+function progressStage(message: string, immersion: boolean) {
+  const stages = immersion ? immersionStages : reviewStages;
+  const layer = /^([1-3])\/[23] · /.exec(message);
   if (layer) {
     const stage = Number(layer[1]) - 1;
     const detail = message.includes("Исправляем ответ агента") ? "Исправляем ответ агента"
       : message.endsWith("Агент выполняет команду") ? "Агент выполняет команду" : undefined;
-    return { title: reviewStages[stage], detail, stage, stages: reviewStages };
+    return { title: stages[stage], detail, stage, stages };
   }
   const additional = additionalPhases[message];
   if (additional !== undefined) return { title: additionalStages[additional], detail: "Дополнительная проверка", stage: additional, stages: additionalStages };
   if (message.startsWith("Проверяем ссылки") || message === "Сохраняем отчёт ревью") {
     const [title, detail] = message.split(" · ");
-    return { title, detail, stage: reviewStages.length, stages: reviewStages };
+    return { title, detail, stage: stages.length, stages };
   }
   if (["Подготавливаем ревью", "Готовим снимок изменений", "Получаем ТЗ по инструкции", "Проверяем после правок"].includes(message)) {
-    return { title: message, stage: -1, stages: reviewStages };
+    const title = immersion ? ({
+      "Подготавливаем ревью": "Подготавливаем погружение",
+      "Получаем ТЗ по инструкции": "Загружаем задачи",
+    } as Record<string, string>)[message] ?? message : message;
+    return { title, stage: -1, stages };
   }
   return { title: message };
 }
@@ -233,7 +243,7 @@ export function App({ api, TaskMarkdown, onHandoff, onReturnToBb, initialReview,
   const [requirementId, setRequirementId] = useState("");
   const [attentionOnly, setAttentionOnly] = useState(false);
   const [blockId, setBlockId] = useState("");
-  const [tab, setTab] = useState<Tab>("trace");
+  const [selectedTab, setTab] = useState<Tab>("trace");
   const workspaceRef = useRef<HTMLDivElement>(null);
   const tabsBar = useRef<HTMLDivElement>(null);
   const findingViews = useRef(new Map<string, FindingListView>());
@@ -340,15 +350,19 @@ export function App({ api, TaskMarkdown, onHandoff, onReturnToBb, initialReview,
 
   const projectReviews = reviews.filter((item) => item.repository === route.project);
   const review = projectReviews.find((entry) => entry.id === route.review);
+  const immersion = review?.review_mode === "immersion";
+  const visibleTabs = immersion ? immersionTabs : Object.keys(tabs) as Tab[];
+  const tab = visibleTabs.includes(selectedTab) ? selectedTab : "trace";
+  const stageNames = immersion ? immersionStages : reviewStages;
   const latest = review?.revisions.at(-1);
   const revision = review?.revisions.find((item) => item.id === version) ?? latest;
   const profile = revision ? revision.profile : review?.profile;
   const stageProfiles = revision?.layers?.stage_profiles;
-  const issues = review && revision ? reviewIssues(review, revision) : undefined;
-  const overhead = useOverhead(api, !route.createReview && route.view === "project" ? review?.id : undefined, revision?.id, review?.feedback.length);
+  const issues = !immersion && review && revision ? reviewIssues(review, revision) : undefined;
+  const overhead = useOverhead(api, !immersion && !route.createReview && route.view === "project" ? review?.id : undefined, revision?.id, review?.feedback.length);
   const rows = review && revision && issues ? findingRows(review, revision, issues, overhead.notes) : [];
   const pendingFindings = rows.filter(findingPending).length;
-  const results = useMemo<BlockResults>(() => revision && review ? blockResults(revision, overhead.notes, review.feedback) : new Map(), [revision, overhead.notes, review]);
+  const results = useMemo<BlockResults>(() => !immersion && revision && review ? blockResults(revision, overhead.notes, review.feedback) : new Map(), [immersion, revision, overhead.notes, review]);
   const requirements = useMemo(() => revision ? traceRows(revision, results) : [], [revision, results]);
   const selectedRow = requirements.find(({item}) => item.id === requirementId) ?? requirements[0];
   const requirement = selectedRow?.item;
@@ -370,7 +384,7 @@ export function App({ api, TaskMarkdown, onHandoff, onReturnToBb, initialReview,
   const historical = Boolean(revision && revision.id !== latest?.id);
   const formVisible = Boolean(route.createReview);
   const bbThreadId = formVisible ? undefined : (review?.id === initialReviewId ? initialBbThreadId : undefined) ?? review?.bb_thread_id;
-  const prepFailure = review?.error && !formVisible && !running && preparationFailure(review.error, Boolean(api.reviewProviders));
+  const prepFailure = review?.error && !formVisible && !running && preparationFailure(review.error, Boolean(api.reviewProviders), immersion);
   useLayoutEffect(() => {
     if (workspaceRef.current) workspaceRef.current.scrollTop = 0;
   }, [route.project, route.review, formVisible, revision?.id]);
@@ -402,7 +416,7 @@ export function App({ api, TaskMarkdown, onHandoff, onReturnToBb, initialReview,
     : "Открыть новую сессию Codex";
 
   const revisionKey = JSON.stringify([review?.id, revision?.id]);
-  const guiding = guideKey === revisionKey;
+  const guiding = !immersion && guideKey === revisionKey;
   const findingTab = tab === "issues" || tab === "quality" || tab === "tests";
   const needsFindings = guiding || tab === "issues" || (tab === "quality" && Boolean(revision?.layers?.quality?.findings.length))
     || (tab === "tests" && revision && scenarios.some(scenario => scenarioGapSupported(scenario, revision)));
@@ -426,7 +440,7 @@ export function App({ api, TaskMarkdown, onHandoff, onReturnToBb, initialReview,
   const paused = overhead.notes.some(note => note.queue_paused);
   const assessed = backgroundJobs.filter(note => note.state === "done").length;
   const failedAssessments = backgroundJobs.filter(note => note.state === "failed").length;
-  const progress = busy || running ? <ReviewProgress {...progressStage(busy || "Подготавливаем ревью")} started={activity[scope]?.started} />
+  const progress = busy || running ? <ReviewProgress {...progressStage(busy || "Подготавливаем ревью", immersion)} started={activity[scope]?.started} />
     : historical ? null : paused || assessing || overhead.controlError ? <ReviewProgress active={!paused && assessing}
       title={paused ? "Фоновые проверки остановлены" : checksFinding ? "Фоновая оценка замечаний" : "Фоновая проверка блоков"}
       detail={overhead.controlError || (backgroundJobs.length ? `${assessed} из ${backgroundJobs.length} оценено${failedAssessments ? ` · ошибок: ${failedAssessments}` : ""}` : undefined)}
@@ -604,9 +618,9 @@ export function App({ api, TaskMarkdown, onHandoff, onReturnToBb, initialReview,
 
   async function askAgent() {
     if (!review) return;
-    if (latest && review.feedback.length) setTab("issues");
+    if (!immersion && latest && review.feedback.length) setTab("issues");
     setLocalRuns((ids) => [...ids, review.id]);
-    await perform(latest ? "Проверяем после правок" : review.task_instruction && !review.task ? "Получаем ТЗ по инструкции" : "Готовим снимок изменений", async () => {
+    await perform(latest && !immersion ? "Проверяем после правок" : review.task_instruction && !review.task ? "Получаем ТЗ по инструкции" : "Готовим снимок изменений", async () => {
       const updated = await api.invoke<Review>("run_review", { id: review.id });
       refresh(updated);
       setVersion((value) => value === latest?.id ? "" : value);
@@ -806,13 +820,13 @@ export function App({ api, TaskMarkdown, onHandoff, onReturnToBb, initialReview,
                   {sessionSource(item)}
                 </small>
                 {activity[item.id] || localRuns.includes(item.id)
-                  ? <small className="session-running"><i className="spinner" aria-hidden="true" />Идёт ревью</small>
+                  ? <small className="session-running"><i className="spinner" aria-hidden="true" />{item.review_mode === "immersion" ? "Идёт погружение" : "Идёт ревью"}</small>
                   : <small>{pending[item.id] || stateOf(item)}</small>}
               </button></li>
             ))}</ul> : <p className="quiet" role="status">{projectReviews.length ? "Сессии не найдены" : "Сессий ревью пока нет"}</p>}
           </section>}
           {revision && !choosingSession && <section className="requirements">
-            <h2>Требования</h2>
+            <h2>{immersion ? "Темы" : "Требования"}</h2>
             <ul className="side-list">
               {requirements.map(row => {
                 const current = row.item.id === requirement?.id && (!overview || (tab === "trace" && requirementId === row.item.id && (!attentionOnly || row.needsAttention)));
@@ -824,7 +838,7 @@ export function App({ api, TaskMarkdown, onHandoff, onReturnToBb, initialReview,
 
                     requestAnimationFrame(() => tabsBar.current?.scrollIntoView({block: "start"}));
                   }}>
-                  <small className="requirement-meta">Требование {row.item.id}<Signal tone={row.tone} compact>{row.label}</Signal></small><span>{row.item.text}</span>
+                  {!immersion && <small className="requirement-meta">Требование {row.item.id}<Signal tone={row.tone} compact>{row.label}</Signal></small>}<span>{row.item.text}</span>
                 </button></li>;
               })}
             </ul>
@@ -842,7 +856,7 @@ export function App({ api, TaskMarkdown, onHandoff, onReturnToBb, initialReview,
           ) : review ? (
             <>
               <section className="review-heading">
-                <div className="overview-line"><span className="status">{running ? "На проверке" : stateOf(review)}</span><div className="review-controls">
+                <div className="overview-line"><span className="status">{running ? immersion ? "Идёт погружение" : "На проверке" : stateOf(review)}</span><div className="review-controls">
                   {revision && issues && <button className="button guide-launch" aria-haspopup="dialog" onClick={() => {
                     setHandoffStatus(""); setGuideKey(revisionKey);
                   }}><Icon name="guide" /> Гид</button>}
@@ -865,11 +879,12 @@ export function App({ api, TaskMarkdown, onHandoff, onReturnToBb, initialReview,
                       void deleteReview();
                     }}>Удалить сессию</button></div>
                   </details>
-                  {revision && <ReviewLegend key={revision.id} revision={revision} />}
+                  {!immersion && revision && <ReviewLegend key={revision.id} revision={revision} />}
                 </div>
                 </div>
                 <h1>{reviewTask(review).split("\n")[0].replace(/^ {0,3}#{1,6}\s+/, "")}</h1>
                 <p className="review-context">
+                  {immersion && <span>Только погружение</span>}
                   <span>{{ local: "Рабочая папка", commits: "Коммиты ветки", worktree: "Worktree" }[review.mode]}</span>
                   <code>{sessionSource(review)}</code>
                   {review.target_branch && <span>Цель <code>{branchName(review.target_branch)}</code></span>}
@@ -880,55 +895,55 @@ export function App({ api, TaskMarkdown, onHandoff, onReturnToBb, initialReview,
                   </button>
                   {editingExecution === review.id && <ReviewExecutionDialog key={review.id} api={api} review={review} onClose={() => setEditingExecution(undefined)} />}
                   {profile ? <>
-                  {api.reviewProviders && profile.provider && <span>{stageProfiles ? "Критическая проверка" : "Провайдер"} <code>{reviewProviderNames[profile.provider] ?? profile.provider}</code></span>}
+                  {api.reviewProviders && profile.provider && <span>{stageProfiles ? stageNames.at(-1) : "Провайдер"} <code>{reviewProviderNames[profile.provider] ?? profile.provider}</code></span>}
                   <span>Модель <code>{profile.model || "по умолчанию в bb"}</code></span>
                   <span>Уровень рассуждения <code>{profile.effort ?? "задаёт модель"}</code></span>
                   {profile.service_tier && <span>Скорость <code>Fast</code></span>}
                 </> : revision ? "Модель и уровень рассуждения для этой версии не записаны." : api.reviewProviders ? "Модель и уровень рассуждения будут указаны в отчёте ревью." : "Модель и уровень рассуждения из настроек Codex."}
                 </div>
                 {stageProfiles && <details className="task-details review-stage-profiles"><DisclosureSummary>Модели по этапам</DisclosureSummary>
-                  <ul>{stageProfiles.map((stage, index) => <li key={reviewStages[index]}>{reviewStages[index]} · {executionLabel(stage)}</li>)}</ul>
+                  <ul>{stageNames.map((name, index) => <li key={name}>{name} · {executionLabel(stageProfiles[index])}</li>)}</ul>
                 </details>}
                 {revision?.additional_review?.profile && <p className="review-context">Последний поиск замечаний · {executionLabel(revision.additional_review.profile)}</p>}
                 {prepFailure && <section className="review-failure alert" role="alert">
                   <div><strong>{prepFailure.title}</strong><p>{prepFailure.detail}</p></div>
                   <div className="form-actions">
-                    <button className="button primary" type="button" disabled={Boolean(busy)} onClick={() => void askAgent()}>{prepFailure.resume ? "Продолжить ревью" : "Повторить ревью"}</button>
+                    <button className="button primary" type="button" disabled={Boolean(busy)} onClick={() => void askAgent()}>{immersion ? "Продолжить погружение" : prepFailure.resume ? "Продолжить ревью" : "Повторить ревью"}</button>
                     <button className="button" type="button" aria-haspopup="dialog" onClick={() => setEditingExecution(review.id)}>
                       {api.reviewProviders ? "Сменить провайдера" : "Сменить модель"}
                     </button>
-                    {!revision && <button className="button" type="button" onClick={() => setEditingTask(review.id)}>Изменить ТЗ</button>}
+                    {!revision && <button className="button" type="button" onClick={() => setEditingTask(review.id)}>{immersion ? "Изменить контекст" : "Изменить ТЗ"}</button>}
                   </div>
                 </section>}
                 {revision?.check && <Signal tone={revision.check.exit_code === 0 ? "good" : "error"}>
                   {revision.check.exit_code === 0 ? "Команда проверки прошла" : "Команда проверки завершилась ошибкой"} · {revision.check.command}
                 </Signal>}
-                {revision && <details className="reading-text">
-                  <DisclosureSummary>Сводка ревью</DisclosureSummary>
+                {revision && <details className="reading-text" open={immersion || undefined}>
+                  <DisclosureSummary>{immersion ? "Как устроены изменения" : "Сводка ревью"}</DisclosureSummary>
                   <p>{revision.report.summary}</p>
                   {revision.report.acceptance_limit && <p><strong>Ограничение приёмки</strong><br />{revision.report.acceptance_limit}</p>}
                 </details>}
-                {review.task_instruction && <details className="task-details"><DisclosureSummary>Инструкция получения ТЗ</DisclosureSummary>
+                {review.task_instruction && <details className="task-details"><DisclosureSummary>{immersion ? "Запрос к источнику задач" : "Инструкция получения ТЗ"}</DisclosureSummary>
                   <p>{review.task_instruction}</p></details>}
                 {review.task && (review.task_instruction || review.task.includes("\n")) && <details className="task-details">
-                  <DisclosureSummary>{review.task_instruction ? "Полученное ТЗ" : "Контекст ревью"}</DisclosureSummary>
+                  <DisclosureSummary>{immersion ? "Задачи для погружения" : review.task_instruction ? "Полученное ТЗ" : "Контекст ревью"}</DisclosureSummary>
                   <TaskMarkdown content={review.task} className="review-task-markdown" />
                 </details>}
                 {editingTask === review.id && !revision && <EditReviewTask key={review.id} initial={review.task_instruction ?? review.task}
-                  instruction={Boolean(review.task_instruction)} disabled={Boolean(busy)} onCancel={() => setEditingTask(undefined)}
+                  instruction={Boolean(review.task_instruction)} immersion={immersion} disabled={Boolean(busy)} onCancel={() => setEditingTask(undefined)}
                   onSave={(task, instruction) => void updateReviewTask(task, instruction)} />}
                 {revision && !historical && <div className="form-actions review-actions">
-                  {!prepFailure && <button className="button primary" type="button" disabled={Boolean(busy)} onClick={() => void askAgent()}>Проверить после правок</button>}
-                  <button className="button" type="button" disabled={Boolean(busy)} onClick={() => void findMoreIssues()}>Найти ещё проблемы</button>
+                  {!prepFailure && <button className="button primary" type="button" disabled={Boolean(busy)} onClick={() => void askAgent()}>{immersion ? "Обновить разбор" : "Проверить после правок"}</button>}
+                  {!immersion && <button className="button" type="button" disabled={Boolean(busy)} onClick={() => void findMoreIssues()}>Найти ещё проблемы</button>}
                 </div>}
               </section>
 
-              {revision && requirement && issues ? (
+              {revision && requirement ? (
                 <>
                   <div className="view-tabs" aria-label="Представление" ref={tabsBar}>
-                    {(Object.keys(tabs) as Tab[]).map((name) => (
+                    {visibleTabs.map((name) => (
                       <button key={name} type="button" aria-pressed={tab === name} onClick={() => openTab(name)}>
-                        {tabs[name]}{name === "quality" && Boolean(revision.layers?.quality?.findings.length) && <span>{revision.layers?.quality?.findings.length}</span>}{name === "issues" && pendingFindings > 0 && <span>{pendingFindings}</span>}
+                        {immersion && name === "trace" ? "Обзор" : tabs[name]}{name === "quality" && Boolean(revision.layers?.quality?.findings.length) && <span>{revision.layers?.quality?.findings.length}</span>}{name === "issues" && pendingFindings > 0 && <span>{pendingFindings}</span>}
                       </button>
                     ))}
                   </div>
@@ -944,13 +959,13 @@ export function App({ api, TaskMarkdown, onHandoff, onReturnToBb, initialReview,
                         {note && <button className="button" type="button" onClick={() => openFinding(note.index)}>К замечанию <Icon name="navigate" /></button>}
                         {transfer}
                       </div>;
-                    }} /> : tab === "trace" ? <Trace rows={requirements} results={results} findings={rows} attentionOnly={attentionOnly} onFilter={setAttentionOnly} actions={layerActions} revision={revision} onOpen={openDetail} onFinding={openFinding} /> : tab === "issues" ?
+                    }} /> : tab === "trace" ? <Trace rows={requirements} results={results} findings={rows} immersion={immersion} attentionOnly={attentionOnly} onFilter={setAttentionOnly} actions={layerActions} revision={revision} onOpen={openDetail} onFinding={openFinding} /> : tab === "issues" ?
                     <ReviewIssues key={revisionKey} views={findingViews.current} review={review} revision={revision} rows={rows} historical={historical} onLatest={() => { setVersion(""); setBlockId(""); }}
                     busy={Boolean(busy)} preparation={preparation} taskLabel={taskLabel} handoffStatus={handoffStatus} ask={askReviewer} onRetry={(key) => void overhead.retry(key)}
                     onDecide={decideFinding} chatDiscussion={Boolean(onHandoff)} onOpen={(task, copy, accept) => void openTask(task, copy, accept)}
                     onRequirement={showRequirement} onBlock={openReportBlock} onQuality={openQuality} /> : <section className="tab-content" aria-label={tabs[tab]}>
                     <button type="button" className="requirement-context" onClick={() => showRequirement(requirement.id)}>
-                      <small>К требованию {requirement.id} <Icon name="navigate" /></small><strong>{requirement.text}</strong>
+                      <small>{immersion ? "К обзору темы" : `К требованию ${requirement.id}`} <Icon name="navigate" /></small><strong>{requirement.text}</strong>
                     </button>
                     {tab === "behavior" ? (
                       <Behavior key={revision.id} results={results} steps={steps} allSteps={revision.report.steps} selected={block?.id ?? ""}
@@ -976,8 +991,8 @@ export function App({ api, TaskMarkdown, onHandoff, onReturnToBb, initialReview,
                                 else { setBlockId(item.id); revealInspector(); }
                               }}>
                               <small>{blockName(item)} {item.id}</small><strong>{item.title}</strong>
-                              <span className="block-results">{badges.length ? badges.map(r =>
-                                <Signal key={r.label} tone={r.tone}>{r.label}</Signal>) : <Signal tone="unknown">Нет оценки</Signal>}</span>
+                              {!immersion && <span className="block-results">{badges.length ? badges.map(r =>
+                                <Signal key={r.label} tone={r.tone}>{r.label}</Signal>) : <Signal tone="unknown">Нет оценки</Signal>}</span>}
                             </button>
                             {scenario && <div className="scenario-body">
                               <BlockDetails block={scenario} showGap={showGap} gapAction={(gapNote || gapAction) && <div className="form-actions"><FindingStatus row={gapNote} />{gapAction}</div>} gapLink={gapNote && <button className="trace-problem-link" type="button" onClick={() => openFinding(gapNote.index)}>
@@ -1002,9 +1017,9 @@ export function App({ api, TaskMarkdown, onHandoff, onReturnToBb, initialReview,
                       </ul>
                     )}
                     {tab === "decisions" && revision.layers && block && "reason" in block &&
-                      <DecisionMap results={results} revision={revision} decision={block} actions={layerActions} linkedNotes={linkedNotes} onOpen={openDetail} onRequirement={showRequirement} />}
+                      <DecisionMap results={results} revision={revision} decision={block} actions={layerActions} linkedNotes={linkedNotes} onOpen={openDetail} onRequirement={showRequirement} immersion={immersion} />}
                   </section>}
-                  {review.mode !== "commits" && <section className="verification">
+                  {!immersion && review.mode !== "commits" && <section className="verification">
                     <div className="section-line">
                       <div><h2>Запуск проверки</h2><p className="quiet">
                         {revision.check ? `${revision.check.command} · ${revision.check.local ? "локально" : "в песочнице"} · код выхода ${revision.check.exit_code}`
@@ -1031,10 +1046,10 @@ export function App({ api, TaskMarkdown, onHandoff, onReturnToBb, initialReview,
                   </section>
                 </>
               ) : !busy && !prepFailure && editingTask !== review.id && <div className="empty-review">
-                <p>{review.error ? "Ревью остановилось. Можно повторить проверку в этой сессии." : "Агент проверит существующие изменения по заданному контексту."}</p>
+                <p>{immersion ? "Агент объяснит, как работают изменения в выбранном снимке." : review.error ? "Ревью остановилось. Можно повторить проверку в этой сессии." : "Агент проверит существующие изменения по заданному контексту."}</p>
                 <div className="form-actions">
-                  <button className="button primary" type="button" onClick={() => void askAgent()}>{review.error ? "Повторить ревью" : "Начать ревью"}</button>
-                  <button className="button" type="button" onClick={() => setEditingTask(review.id)}>Изменить ТЗ</button>
+                  <button className="button primary" type="button" onClick={() => void askAgent()}>{immersion ? review.error ? "Повторить погружение" : "Начать погружение" : review.error ? "Повторить ревью" : "Начать ревью"}</button>
+                  <button className="button" type="button" onClick={() => setEditingTask(review.id)}>{immersion ? "Изменить контекст" : "Изменить ТЗ"}</button>
                 </div>
               </div>}
             </>
@@ -1051,9 +1066,9 @@ export function App({ api, TaskMarkdown, onHandoff, onReturnToBb, initialReview,
             <small className="quiet">{blockName(block)} {block.id}</small>
             <h3>{blockTitle(block)}</h3></header>
             {!("gap" in block) && <div className="block-description"><BlockDetails block={block} /></div>}
-            {!historical && <div className="trace-actions"><button type="button"
+            {!immersion && !historical && <div className="trace-actions"><button type="button"
               disabled={Boolean(busy)} onClick={() => openBlockComment(block.id)}>{comment.text ? "Продолжить черновик" : "Оставить замечание"}</button></div>}
-            {"reason" in block && <Discussion reviewId={review.id} key={revision.id + block.id} revision={revision} target={"decision/" + block.id}
+            {!immersion && "reason" in block && <Discussion reviewId={review.id} key={revision.id + block.id} revision={revision} target={"decision/" + block.id}
               historical={historical} busy={Boolean(busy)} chat={Boolean(onHandoff)} ask={askReviewer} />}
             {revision.layers && <>
               {"reason" in block && <p className="quiet">Основание · {{ documented: "указано в источнике", inferred: "предположение агента", unknown: "мотив неизвестен" }[block.reason_origin ?? "unknown"]}</p>}
@@ -1063,15 +1078,15 @@ export function App({ api, TaskMarkdown, onHandoff, onReturnToBb, initialReview,
               {!("reason" in block) && <div className="layer-neighbors"><LayerLinks revision={revision}
                 blocks={new Set([block.id])} actions={layerActions} linkedNotes={linkedNotes} showQuestions={!("implementation" in block)} /></div>}
             </>}
-            <section>
+            {!immersion && <section>
               <h4>{revision.focus?.["decision/" + block.id]?.length ? "Первичная проверка избыточности" : "Проверка избыточности"}</h4>
               <FindingStatus row={sourceFinding(rows, revision, `overhead/${block.id}`)} />
               {overhead.error && <p className="warning">{overhead.error}</p>}
               <OverheadComment note={overheadNote} onRetry={() => void overhead.retry(block.id)} />
-            </section>
-            <QualityLinks revision={revision} block={block.id} rows={rows} onOpen={openQuality} />
+            </section>}
+            {!immersion && <QualityLinks revision={revision} block={block.id} rows={rows} onOpen={openQuality} />}
             {!("gap" in block) && <section><h4>Связи с реализацией</h4><Sources revision={revision} anchors={block.anchors} /></section>}
-            <section>
+            {!immersion && <section>
               <h4>Замечания</h4>
               {inspectorNotes.length > 0 && <ul className="block-feedback">
                 {inspectorNotes.map(finding => <li key={finding.index}><button type="button" className="trace-problem-link" onClick={() => openFinding(finding.index)}>
@@ -1090,7 +1105,7 @@ export function App({ api, TaskMarkdown, onHandoff, onReturnToBb, initialReview,
                   <button type="button" className="button" onClick={() => openTab("issues")}>Разобрать замечания</button>
                 </div>
               </form>}
-            </section>
+            </section>}
           </ReviewPanel>
         )}
       </div>}

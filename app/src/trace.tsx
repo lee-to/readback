@@ -1,4 +1,4 @@
-import { Signal, clarificationLabel, riskSignal, type Tone } from "./signals";
+import { ReadingText, Signal, clarificationLabel, riskSignal, type Tone } from "./signals";
 import { Icon } from "./icons";
 import { byPriority, orderedBlocks, unconfirmedCoverage, type BlockResults } from "./results";
 import type { Anchor, Block, Revision } from "./model";
@@ -47,17 +47,35 @@ export function traceRows(revision: Revision, results: BlockResults) {
   return rows.sort((a,b) => byPriority(a.tone,b.tone));
 }
 
-export function Trace({ revision, rows, results, findings, onOpen, onFinding, actions, attentionOnly, onFilter }: {
+export function Trace({ revision, rows, results, findings, onOpen, onFinding, actions, immersion, attentionOnly, onFilter }: {
   revision: Revision;
   rows: ReturnType<typeof traceRows>;
   results: BlockResults;
   findings: FindingRow[];
   actions: LayerActions;
+  immersion: boolean;
   attentionOnly: boolean;
   onFilter: (value: boolean) => void;
-  onOpen: (requirement: string, tab: DetailTab, block: string) => void;
+  onOpen: (requirement: string, tab: DetailTab, block: string, focusInspector?: boolean) => void;
   onFinding: (index: number) => void;
 }) {
+  if (immersion) return <section className="trace-panel" aria-label="Устройство изменений">
+    {rows.map(({ item, relatedSteps, relatedDecisions }) => <article className="trace-row" data-requirement={item.id} key={item.id} tabIndex={-1}>
+      <div className="trace-title"><h3>{item.text}</h3></div>
+      <ReadingText text={item.implementation} />
+      <div className="trace-actions">
+        {relatedSteps.length > 0 && <button type="button" onClick={() => onOpen(item.id, "behavior", relatedSteps[0].id)}>
+          <span>Схема поведения</span><Icon name="navigate" />
+        </button>}
+        {relatedDecisions.length > 0 && <button type="button" onClick={() => onOpen(item.id, "decisions", relatedDecisions[0].id)}>
+          <span>Решения</span><Icon name="navigate" />
+        </button>}
+        {item.anchors.length > 0 && <button type="button" onClick={() => onOpen(item.id, "behavior", item.id, true)}>
+          <span>Код и связи</span><Icon name="navigate" />
+        </button>}
+      </div>
+    </article>)}
+  </section>;
   const attention = rows.filter((row) => row.needsAttention);
   return <section className="trace-panel" aria-label="Соответствие ТЗ">
     <header className="issue-heading">

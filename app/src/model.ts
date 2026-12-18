@@ -84,6 +84,7 @@ export type Review = {
   source_branch: string | null;
   target_branch: string | null;
   mode: WorkspaceMode;
+  review_mode?: ReviewMode;
   task: string;
   task_instruction?: string;
   bb_thread_id?: string;
@@ -100,10 +101,12 @@ export type ReviewActivity = Record<string, {message: string; started: number}>;
 export type Desktop = { activity?: ReviewActivity; projects: string[]; last_project: string | null; reviews: Review[] };
 export type Branches = { warning?: string; current: string | null; default_target: string | null; refs: string[] };
 export type WorkspaceMode = "local" | "commits" | "worktree";
+export type ReviewMode = "full" | "immersion";
 export type ReviewInput = {
   profile: ReviewProfile | null;
   project: string; task: string; taskIsInstruction: boolean; bbThreadId?: string; sessionPath?: string; checkCommand: string;
   sourceBranch: string | null; targetBranch: string | null; mode: WorkspaceMode;
+  reviewMode: ReviewMode;
 };
 
 export type OverheadNote = {

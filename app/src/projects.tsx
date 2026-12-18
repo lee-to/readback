@@ -1,7 +1,7 @@
 import { ReviewPicker, type PickerOption } from "./picker";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useReviewExecution } from "./review-execution";
-import type { Branches, ReviewInput, ReviewProfile, WorkspaceMode } from "./model";
+import type { Branches, ReviewInput, ReviewMode, ReviewProfile, WorkspaceMode } from "./model";
 import type { ProjectFolder, ReadbackApi } from "./api";
 
 export function basename(path: string) {
@@ -112,37 +112,43 @@ function targetFor(branches: Branches, source: string): string {
   return source.startsWith("refs/heads/") && branchName(target) === `origin/${label}` ? "" : target;
 }
 
-function ReviewTaskFields({ task, instruction, disabled, onTask, onInstruction }: {
+function ReviewTaskFields({ task, instruction, disabled, immersion = false, onTask, onInstruction }: {
   task: string; instruction: boolean; disabled: boolean;
+  immersion?: boolean;
   onTask: (value: string) => void; onInstruction: (value: boolean) => void;
 }) {
   return <div className="review-task-fields">
     <label className="task-instruction"><input type="checkbox" checked={instruction}
       onChange={(event) => onInstruction(event.target.checked)} disabled={disabled} />
-      Инструкция получения ТЗ
+      {immersion ? "Загрузить задачи из источника" : "Инструкция получения ТЗ"}
     </label>
-    <label>{instruction ? "Где получить ТЗ" : "ТЗ или что нужно проверить"}
-      <textarea rows={5} required value={task} onChange={(event) => onTask(event.target.value)} maxLength={8000}
-        placeholder={instruction ? "Укажите источник и нужную задачу или документ." : "Вставьте требования или поясните, какие изменения проверяем."}
+    <label>{immersion ? instruction ? "Какие задачи загрузить" : "Задачи для погружения (необязательно)"
+      : instruction ? "Где получить ТЗ" : "ТЗ или что нужно проверить"}
+      <textarea rows={5} required={instruction || !immersion} value={task} onChange={(event) => onTask(event.target.value)} maxLength={8000}
+        placeholder={immersion ? instruction ? "Например, в Jira откройте PROJ-123 и PROJ-456."
+          : "Например, как продлевается бронь и как отмена освобождает резерв."
+          : instruction ? "Укажите источник и нужную задачу или документ." : "Вставьте требования или поясните, какие изменения проверяем."}
         disabled={disabled} />
     </label>
-    {instruction && <small className="quiet">Readback получит ТЗ по этой инструкции перед ревью.</small>}
+    {immersion && !instruction && <small className="quiet">Опишите одну или несколько задач. Для номеров и ссылок можно включить загрузку из источника.</small>}
+    {!immersion && instruction && <small className="quiet">Readback получит ТЗ по этой инструкции перед ревью.</small>}
   </div>;
 }
 
-export function EditReviewTask({ initial, instruction, disabled, onCancel, onSave }: {
-  initial: string; instruction: boolean; disabled: boolean; onCancel: () => void;
+export function EditReviewTask({ initial, instruction, immersion, disabled, onCancel, onSave }: {
+  initial: string; instruction: boolean; immersion: boolean; disabled: boolean; onCancel: () => void;
   onSave: (task: string, instruction: boolean) => void;
 }) {
   const [task, setTask] = useState(initial);
   const [isInstruction, setInstruction] = useState(instruction);
+  const canSave = !disabled && (Boolean(task.trim()) || (immersion && !isInstruction));
   return <form className="review-task-edit" onSubmit={(event) => {
     event.preventDefault();
-    if (task.trim()) onSave(task.trim(), isInstruction);
+    if (canSave) onSave(task.trim(), isInstruction);
   }}>
-    <ReviewTaskFields task={task} instruction={isInstruction} disabled={disabled} onTask={setTask} onInstruction={setInstruction} />
+    <ReviewTaskFields task={task} instruction={isInstruction} disabled={disabled} immersion={immersion} onTask={setTask} onInstruction={setInstruction} />
     <div className="form-actions">
-      <button className="button primary" disabled={disabled || !task.trim()}>Сохранить</button>
+      <button className="button primary" disabled={!canSave}>Сохранить</button>
       <button className="button" type="button" onClick={onCancel}>Отмена</button>
     </div>
   </form>;
@@ -159,13 +165,16 @@ export function ReviewSetup({ api, project, busy, incoming, onCreate, onCancel }
   const [refreshing, setRefreshing] = useState(false);
   const [source, setSource] = useState("");
   const [target, setTarget] = useState("");
-  const [mode, setMode] = useState<WorkspaceMode>("local");
+  const [workspaceMode, setMode] = useState<WorkspaceMode>();
+  const [reviewMode, setReviewMode] = useState<ReviewMode>("full");
   const [task, setTask] = useState(incoming?.task ?? "");
   const [taskIsInstruction, setTaskIsInstruction] = useState(false);
   const [checkCommand, setCheckCommand] = useState("");
 
   const execution = useReviewExecution(api, project, busy, incoming?.profile, incoming?.providerId, incoming?.threadId);
-  const canCreate = !busy && Boolean(branches && task.trim() && execution.profile !== undefined);
+  const immersion = reviewMode === "immersion";
+  const mode = workspaceMode ?? (immersion ? "commits" : "local");
+  const canCreate = !busy && Boolean(branches && (task.trim() || (immersion && !taskIsInstruction)) && execution.profile !== undefined);
 
   const selection = useRef({ source, target });
   selection.current = { source, target };
@@ -182,7 +191,7 @@ export function ReviewSetup({ api, project, busy, incoming, onCreate, onCancel }
         target, "refs/heads/" + target, "refs/remotes/" + target, "refs/remotes/origin/" + target,
       ].find((ref) => ref !== selection && data.refs.includes(ref));
       setTarget(matched || targetFor(data, selection));
-      setMode("local");
+      setMode(undefined);
     }).catch((problem) => { if (active) setError(String(problem)); });
     return () => { active = false; };
   }, [api, project, incoming?.targetBranch]);
@@ -198,7 +207,7 @@ export function ReviewSetup({ api, project, busy, incoming, onCreate, onCancel }
       setBranches(data);
       setSource(next);
       setTarget(branches && (!target || (data.refs.includes(target) && target !== next)) ? target : targetFor(data, next));
-      if (next !== (data.current ?? "")) setMode((old) => old === "local" ? "commits" : old);
+      if (next !== (data.current ?? "")) setMode((old) => old === "worktree" ? old : "commits");
       setError(data.warning ?? "");
     } catch (problem) { setError(String(problem)); }
     finally { setRefreshing(false); }
@@ -211,7 +220,7 @@ export function ReviewSetup({ api, project, busy, incoming, onCreate, onCancel }
   function chooseBranch(next: string) {
     if (!branches) return;
     setSource(next);
-    if (next !== (branches.current ?? "")) setMode((old) => old === "local" ? "commits" : old);
+    if (next !== (branches.current ?? "")) setMode((old) => old === "worktree" ? old : "commits");
     if (!target || target === next) setTarget(targetFor(branches, next));
   }
 
@@ -219,7 +228,7 @@ export function ReviewSetup({ api, project, busy, incoming, onCreate, onCancel }
     event.preventDefault();
     if (canCreate) onCreate({
       profile: execution.profile ?? null,
-      project, task: task.trim(), taskIsInstruction, checkCommand: mode === "commits" ? "" : checkCommand.trim(), mode,
+      project, task: task.trim(), taskIsInstruction, checkCommand: immersion || mode === "commits" ? "" : checkCommand.trim(), mode, reviewMode,
       sourceBranch: source || null, targetBranch: target || null,
       ...(incoming && { bbThreadId: incoming.threadId, sessionPath: incoming.path }),
     });
@@ -231,8 +240,19 @@ export function ReviewSetup({ api, project, busy, incoming, onCreate, onCancel }
       {incoming && <p className="quiet">Исходная сессия · {incoming.title}</p>}
       {incoming && <p className="quiet">Папка ревью · <code>{incoming.path}</code></p>}
       {error ? <div className="alert" role="alert">{error}</div> : !branches && <p role="status" className="quiet">Загружаем ветки…</p>}
+      <fieldset className="workspace-mode analysis-mode" disabled={busy}>
+        <legend>Режим анализа</legend>
+        <label className="mode-option">
+          <input type="radio" name="review-mode" value="full" checked={!immersion} onChange={() => setReviewMode("full")} />
+          <span><strong>Полное ревью</strong><small>Разбор изменений и поиск замечаний.</small></span>
+        </label>
+        <label className="mode-option">
+          <input type="radio" name="review-mode" value="immersion" checked={immersion} onChange={() => setReviewMode("immersion")} />
+          <span><strong>Только погружение</strong><small>Сводка, решения и схемы без критической проверки.</small></span>
+        </label>
+      </fieldset>
       <div className="branch-fields">
-        <ReviewPicker kind="branch" label="Ветка PR" value={source} options={branches?.current ? options : [
+        <ReviewPicker kind="branch" label={immersion ? "Ветка для погружения" : "Ветка PR"} value={source} options={branches?.current ? options : [
           { value: "", label: branches ? "Текущий HEAD без ветки" : "Загрузка…" }, ...options]}
           disabled={busy || !branches} onChange={chooseBranch} onRefresh={refreshBranches} refreshing={refreshing} />
         <ReviewPicker kind="branch" label="Целевая ветка" value={target} options={[
@@ -240,7 +260,7 @@ export function ReviewSetup({ api, project, busy, incoming, onCreate, onCancel }
           disabled={busy || !branches} onChange={setTarget} onRefresh={refreshBranches} refreshing={refreshing} />
       </div>
       <fieldset className="workspace-mode" disabled={busy || !branches}>
-        <legend>Что проверяем</legend>
+        <legend>{immersion ? "Что изучаем" : "Что проверяем"}</legend>
         <label className="mode-option">
           <input type="radio" name="workspace" value="commits" checked={mode === "commits"} onChange={() => setMode("commits")} />
           <span><strong>Коммиты ветки</strong><small>Локально, без переключения ветки. {target ? "Изменения относительно целевой ветки." : "Без целевой ветки — изменения последнего коммита."}</small></span>
@@ -256,14 +276,16 @@ export function ReviewSetup({ api, project, busy, incoming, onCreate, onCancel }
         </label>
       </fieldset>
       {execution.fields}
-      <ReviewTaskFields task={task} instruction={taskIsInstruction} disabled={busy} onTask={setTask} onInstruction={setTaskIsInstruction} />
-      {api.reviewProviders && taskIsInstruction && <small className="quiet">ТЗ получит выбранный провайдер через доступные ему MCP. Если источник недоступен, вставьте ТЗ вручную.</small>}
-      {mode !== "commits" && <label><span className="field-caption">Команда проверки <small>необязательно</small></span>
+      <ReviewTaskFields task={task} instruction={taskIsInstruction} disabled={busy} immersion={immersion} onTask={setTask} onInstruction={setTaskIsInstruction} />
+      {api.reviewProviders && taskIsInstruction && <small className="quiet">{immersion
+        ? "Выбранный провайдер загрузит задачи через MCP. Если источник недоступен, вставьте описания задач."
+        : "ТЗ получит выбранный провайдер через доступные ему MCP. Если источник недоступен, вставьте ТЗ вручную."}</small>}
+      {!immersion && mode !== "commits" && <label><span className="field-caption">Команда проверки <small>необязательно</small></span>
         <input value={checkCommand} onChange={(event) => setCheckCommand(event.target.value)} maxLength={800}
           placeholder="Например, npm test" spellCheck={false} disabled={busy} />
       </label>}
       <div className="form-actions">
-        <button className="button primary" type="submit" disabled={!canCreate}>{execution.usesCodexDefaults ? "Создать с настройками Codex" : "Создать сессию ревью"}</button>
+        <button className="button primary" type="submit" disabled={!canCreate}>{immersion ? "Создать сессию погружения" : execution.usesCodexDefaults ? "Создать с настройками Codex" : "Создать сессию ревью"}</button>
         <button className="button" type="button" disabled={busy || refreshing || (!branches && !error)} onClick={() => void refreshBranches()}>{refreshing ? "Обновляем ветки…" : "Обновить ветки с сервера"}</button>
         <button className="button" type="button" onClick={onCancel}>Отмена</button>
       </div>

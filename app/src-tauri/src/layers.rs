@@ -1,7 +1,7 @@
 use crate::{
     agent::{self, Result, TurnMode},
     review::{
-        Anchor, Decision, Recheck, Report, Requirement, Review, ReviewProfile, Scenario, Step,
+        Anchor, Decision, Recheck, Report, Requirement, Review, ReviewMode, ReviewProfile, Scenario, Step,
     },
 };
 use schemars::JsonSchema;
@@ -60,6 +60,7 @@ pub struct Risk {
 #[serde(deny_unknown_fields)]
 struct Intent {
     items: Vec<IntentItem>,
+    #[serde(default)]
     questions: Vec<Question>,
 }
 
@@ -73,6 +74,8 @@ struct Mapped<T> {
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Implementation {
+    #[serde(default)]
+    summary: String,
     requirements: Vec<Mapped<Requirement>>,
     decisions: Vec<Mapped<Decision>>,
     steps: Vec<Mapped<Step>>,
@@ -381,6 +384,7 @@ pub fn run(
     note_ids: &[usize],
     progress: &impl Fn(&str),
 ) -> Result<(Report, Layers, Option<crate::review::ReviewProfile>)> {
+    let immersion = review.review_mode == ReviewMode::Immersion;
     let prior = review.revisions.last();
     let saved = saved_answers(&review.revisions);
     let answers = answer_context(&saved);
@@ -395,11 +399,16 @@ pub fn run(
         .collect();
     let intent_dir = data.join("intent-context");
     std::fs::create_dir_all(&intent_dir).map_err(|e| e.to_string())?;
-    let brief =
+    let mut brief =
         json!({"task":review.task,"prior_requirement_ids":prior_ids,"engineer_answers":answers});
-    let checkpoint_context = json!({"engine":env!("CARGO_PKG_VERSION"),"brief":brief,"snapshot":tree,
+    if immersion && let Some(instruction) = &review.task_instruction {
+        brief["source_instruction"] = json!(instruction);
+    }
+    let mut checkpoint_context = json!({"engine":env!("CARGO_PKG_VERSION"),"brief":brief,"snapshot":tree,
         "base":review.base,"worktree":review.worktree,
-        "previous_revision":prior.map(|r| &r.id),"discussions":discussions}).to_string();
+        "previous_revision":prior.map(|r| &r.id),"discussions":discussions});
+    if immersion { checkpoint_context["review_mode"] = json!(review.review_mode); }
+    let checkpoint_context = checkpoint_context.to_string();
     let checkpoint: Option<String> = db.query_row(
         "SELECT document FROM review_checkpoints WHERE review=?1 AND json_remove(context, '$.requested_profile')=?2",
         params![review.id, checkpoint_context], |row| row.get(0),
@@ -409,16 +418,29 @@ pub fn run(
         let profiles = saved.stage_profiles.unwrap_or_else(|| [saved.profile.clone(), saved.profile]);
         (saved.first, saved.intent, saved.mapped, profiles)
     } else {
+        let mut shape = schema::<Intent>();
+        let prompt = if immersion {
+            shape["properties"].as_object_mut().unwrap().remove("questions");
+            format!(
+                "Выдели на русском отдельную тему для каждой задачи, которую пользователь хочет изучить. Сохрани номера задач в title, если они указаны. \
+                 Учитывай source_instruction, если задачи были загружены: выделяй запрошенные задачи и конкретные вопросы пользователя. Если контекст общий, достаточно одной темы. \
+                 У каждой темы короткий title, дословная непрерывная цитата quote из task и нейтральное описание того, что нужно объяснить, в criterion. \
+                 Не оценивай выполнение, не ищи проблем, не открывай файлы. Сохраняй ID тем при совпадении смысла. \
+                 ID должны быть уникальными и короткими, из латинских букв, цифр, дефиса или подчёркивания.\n\n{brief}"
+            )
+        } else {
+            format!(
+                "Разбери только переданное ТЗ и явные ответы инженера. Не открывай файлы. На русском выдели требования с кратким title, дословным непрерывным фрагментом quote из task и наблюдаемым критерием приёмки criterion. Копируй короткий фрагмент без добавления кавычек, многоточий или Markdown. Не додумывай правила. Когда термин или граница состояния допускают несколько трактовок (например, «начатое» может означать текущее или любое ранее начатое), зафиксируй только общее для них ожидание и задай вопрос о различии, которое меняет приёмку. Если задача задаёт только область ревью, создай один блок с её дословным фрагментом и явно укажи в criterion, что ожидаемое поведение не задано. Сохраняй ID прежних требований с тем же смыслом. У каждого требования уникальный короткий ID из латинских букв, цифр, дефиса или подчёркивания. Сверь возможные вопросы с engineer_answers по смыслу. Если ответ уже прояснил выбор, уточни criterion с учётом ответа. В questions верни только оставшиеся вопросы, ответы на которые меняют приёмку сформулированного требования. Одно лишь отсутствие описания произвольного сценария вопроса не требует. block — ID требования. До 60 блоков во всём ревью.\n\n{brief}"
+            )
+        };
         let (first, intent) = pass(
             &mut profile,
             &intent_dir,
             review,
-            "1/3 · Намерение",
-            format!(
-                "Разбери только переданное ТЗ и явные ответы инженера. Не открывай файлы. На русском выдели требования с кратким title, дословным непрерывным фрагментом quote из task и наблюдаемым критерием приёмки criterion. Копируй короткий фрагмент без добавления кавычек, многоточий или Markdown. Не додумывай правила. Когда термин или граница состояния допускают несколько трактовок (например, «начатое» может означать текущее или любое ранее начатое), зафиксируй только общее для них ожидание и задай вопрос о различии, которое меняет приёмку. Если задача задаёт только область ревью, создай один блок с её дословным фрагментом и явно укажи в criterion, что ожидаемое поведение не задано. Сохраняй ID прежних требований с тем же смыслом. У каждого требования уникальный короткий ID из латинских букв, цифр, дефиса или подчёркивания. Сверь возможные вопросы с engineer_answers по смыслу. Если ответ уже прояснил выбор, уточни criterion с учётом ответа. В questions верни только оставшиеся вопросы, ответы на которые меняют приёмку сформулированного требования. Одно лишь отсутствие описания произвольного сценария вопроса не требует. block — ID требования. До 60 блоков во всём ревью.\n\n{brief}"
-            ),
+            if immersion { "1/2 · Контекст изменений" } else { "1/3 · Намерение" },
+            prompt,
             TurnMode::Intent,
-            schema::<Intent>(),
+            shape,
             progress,
             |mut intent: Intent| {
                 validate_intent(&mut intent, &review.task)?;
@@ -442,6 +464,11 @@ pub fn run(
         .collect();
     let context = json!({"task":review.task,"intent":intent,"base":review.base,"snapshot":tree,"previous_snapshot":prior.map(|r| &r.tree),"prior_block_ids":history,"engineer_answers":answers,"previous_discussions":discussions});
     let mut map_schema = schema::<Implementation>();
+    if immersion {
+        map_schema["$defs"]["Requirement"]["properties"].as_object_mut().unwrap().remove("status");
+    } else {
+        map_schema["properties"].as_object_mut().unwrap().remove("summary");
+    }
     let req_ids = json!(intent.items.iter().map(|i| &i.id).collect::<Vec<_>>());
     for pointer in [
         "/$defs/Requirement/properties/id",
@@ -454,21 +481,40 @@ pub fn run(
             .expect("implementation reference field")["enum"] = req_ids.clone();
     }
     let (second, (mut report, dependencies)) = if let Some(mapped) = mapped { mapped } else {
+        let prompt = if immersion {
+            format!(
+                "По git diff <base> <snapshot> и git show <snapshot>:<path> объясни на русском, как в выбранной ветке устроены запрошенные задачи. \
+                 Свяжи каждую тему с конкретными изменениями. Читай соседний код для объяснения вызовов и потока данных, не включай посторонние изменения. \
+                 Если по выбранному diff нельзя связать задачу с изменениями, прямо укажи это в её описании, не выдумывай связи. \
+                 В summary кратко опиши назначение изменений, основные компоненты и путь данных или управления. \
+                 По каждому ID темы из intent.items объясни фактическое поведение в requirements, не оценивая соответствие ТЗ. Для каждой ссылки anchors дай пояснение в source_explanations в том же порядке. \
+                 В decisions опиши ключевые решения и компромиссы. Укажи reason_origin: documented с точными reason_anchors, если причина указана в источнике, inferred для предположения и unknown, если мотив неизвестен. \
+                 В steps опиши входы, переходы, развилки и результаты; next должен ссылаться на существующие ID шагов. \
+                 В dependencies укажи значимые связи между компонентами как from, relation, to и приложи точные ссылки на снимок. \
+                 Используй только ID тем из intent.items для requirement и related_requirements. ID всех блоков уникальны, сохраняй прежние ID по смыслу. \
+                 Только чтение. Не ищи дефекты, риски, улучшения или пробелы в тестах.\n\n{context}"
+            )
+        } else {
+            format!(
+            "Работай с git diff <base> <snapshot> и git show <snapshot>:<path>. По каждому ID из intent.items объясни реализацию, включая отсутствующую. В source_explanations требования дай по одному короткому пояснению для каждой строки из anchors в том же порядке: какое наблюдаемое действие или ограничение эта строка связывает с требованием. Не повторяй путь или название требования; при отсутствии anchors верни пустой список. Для требования status: implemented только если вся реализация подтверждена ссылками на снимок, partial если покрыта часть, missing если подтверждено отсутствие нужного поведения, unknown если данных недостаточно или ожидаемое поведение не задано либо выбор между возможными трактовками меняет вердикт. Ссылки на код подтверждают фактическое поведение, но не определяют смысл неоднозначного ТЗ. На русском опиши наблюдаемое поведение, решения и компромиссы. Для решения укажи reason_origin: documented — причина явно зафиксирована в документе/комментарии, укажи точные строки именно основания в reason_anchors, inferred — твоя гипотеза, unknown — мотив неизвестен. В related_requirements только дополнительные ID требований. В steps.next указывай только существующие ID шагов даже для перехода между требованиями. В dependencies каждого блока укажи субъект, глагол и объект (кто вызывает, читает, записывает, зависит от чего), и точные строки. Укажи только затронутые связи. Проверь ограничения на входе и фактические переходы состояний. Описывай крайний случай только если он достижим по этим связям или прямо требуется ТЗ. Сохраняй прежние ID при совпадении смысла. Все ID блоков уникальны и короткие ASCII. Не присваивай прежний ID другому по смыслу блоку. Только чтение. Исследуй через git show и git diff, не запускай тесты и не приписывай их успешный запуск. Выводы на русском.\n\n{context}"
+            )
+        };
         let mapped = pass(
         &mut profile,
         &review.worktree,
         review,
-        "2/3 · Устройство изменений",
-        format!(
-            "Работай с git diff <base> <snapshot> и git show <snapshot>:<path>. По каждому ID из intent.items объясни реализацию, включая отсутствующую. В source_explanations требования дай по одному короткому пояснению для каждой строки из anchors в том же порядке: какое наблюдаемое действие или ограничение эта строка связывает с требованием. Не повторяй путь или название требования; при отсутствии anchors верни пустой список. Для требования status: implemented только если вся реализация подтверждена ссылками на снимок, partial если покрыта часть, missing если подтверждено отсутствие нужного поведения, unknown если данных недостаточно или ожидаемое поведение не задано либо выбор между возможными трактовками меняет вердикт. Ссылки на код подтверждают фактическое поведение, но не определяют смысл неоднозначного ТЗ. На русском опиши наблюдаемое поведение, решения и компромиссы. Для решения укажи reason_origin: documented — причина явно зафиксирована в документе/комментарии, укажи точные строки именно основания в reason_anchors, inferred — твоя гипотеза, unknown — мотив неизвестен. В related_requirements только дополнительные ID требований. В steps.next указывай только существующие ID шагов даже для перехода между требованиями. В dependencies каждого блока укажи субъект, глагол и объект (кто вызывает, читает, записывает, зависит от чего), и точные строки. Укажи только затронутые связи. Проверь ограничения на входе и фактические переходы состояний. Описывай крайний случай только если он достижим по этим связям или прямо требуется ТЗ. Сохраняй прежние ID при совпадении смысла. Все ID блоков уникальны и короткие ASCII. Не присваивай прежний ID другому по смыслу блоку. Только чтение. Исследуй через git show и git diff, не запускай тесты и не приписывай их успешный запуск. Выводы на русском.\n\n{context}"
-        ),
+        if immersion { "2/2 · Устройство изменений" } else { "2/3 · Устройство изменений" },
+        prompt,
         TurnMode::Read,
         map_schema,
         progress,
         |map: Implementation| {
             let mut dependencies = Vec::new();
+            if immersion && map.summary.trim().is_empty() {
+                return Err("В summary кратко опиши, как устроены изменения.".into());
+            }
             let mut report = Report {
-                summary: String::new(),
+                summary: map.summary,
                 acceptance_limit: String::new(),
                 requirements: unpack(map.requirements, |r| &r.id, &mut dependencies),
                 decisions: unpack(map.decisions, |d| &d.id, &mut dependencies),
@@ -504,8 +550,25 @@ pub fn run(
             json!({"first":first,"intent":intent,"mapped":mapped,"stage_profiles":[first_profile,second_profile]}))?;
         mapped
     };
+    let mut layers = Layers {
+        quality: None,
+        threads: [first, second, String::new()],
+        stage_profiles: None,
+        intent: intent.items.clone(),
+        dependencies,
+        risks: vec![],
+        questions: vec![],
+        answers: BTreeMap::new(),
+        answer_ids: BTreeMap::new(),
+    };
+    if immersion {
+        if first_profile != second_profile {
+            layers.stage_profiles = Some([first_profile, second_profile.clone(), None]);
+        }
+        return Ok((report, layers, second_profile));
+    }
     let context = json!({"task":review.task,"intent":intent,"base":review.base,"snapshot":tree,"previous_snapshot":prior.map(|r| &r.tree),
-        "map":{"requirements": report.requirements,"steps":report.steps,"decisions":report.decisions,"dependencies":dependencies},"saved_notes":notes,"engineer_answers":answers,"prior_block_ids":history,
+        "map":{"requirements": report.requirements,"steps":report.steps,"decisions":report.decisions,"dependencies":layers.dependencies},"saved_notes":notes,"engineer_answers":answers,"prior_block_ids":history,
         "previous_discussions":discussions,"previous_rechecks":prior.map(|r| &r.report.rechecks), "skipped_findings":crate::triage::skipped_findings(review)});
     let mut critique_schema = schema::<Critique>();
     let block_ids = json!(report.ids().collect::<Vec<_>>());
@@ -526,17 +589,6 @@ pub fn run(
         decision_field["items"]["enum"] =
             json!(report.decisions.iter().map(|d| &d.id).collect::<Vec<_>>());
     }
-    let mut layers = Layers {
-        quality: None,
-        threads: [first, second, String::new()],
-        stage_profiles: None,
-        intent: intent.items,
-        dependencies,
-        risks: vec![],
-        questions: vec![],
-        answers: BTreeMap::new(),
-        answer_ids: BTreeMap::new(),
-    };
     let (third, ()) = pass(
         &mut profile,
         &review.worktree,

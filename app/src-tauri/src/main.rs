@@ -42,6 +42,8 @@ struct ReviewInput {
     source_branch: Option<String>,
     target_branch: Option<String>,
     mode: WorkspaceMode,
+    #[serde(default)]
+    review_mode: review::ReviewMode,
 }
 
 #[derive(Deserialize)]
@@ -206,7 +208,7 @@ fn dispatch(data: &Path, request: Request, progress: impl Fn(&str, &str)) -> Res
             if !review.revisions.is_empty() {
                 return Err("У этой сессии уже есть отчёт. Для другого ТЗ создайте новую сессию.".into());
             }
-            let (task, instruction) = brief::input(&task, task_is_instruction)?;
+            let (task, instruction) = review_brief(&task, task_is_instruction, review.review_mode)?;
             review.task = task;
             review.task_instruction = instruction;
             review.error = None;
@@ -228,6 +230,7 @@ fn dispatch(data: &Path, request: Request, progress: impl Fn(&str, &str)) -> Res
         }
         Request::FindMoreIssues { id, revision } => activity::track(&db, &id, "Ищем дополнительные проблемы", |stage| {
             let mut review = review::load(&db, &id)?;
+            review.require_full_review()?;
             find_more_issues(data, &db, &mut review, &revision, |message| { stage(message); progress(&id, message); })?;
             triage::collect(&mut review, &db)?;
             review.error = None;
@@ -238,6 +241,7 @@ fn dispatch(data: &Path, request: Request, progress: impl Fn(&str, &str)) -> Res
             let label = if clarify { "Уточняем вердикт" } else if recheck { "Проверяем исправление замечания" } else { "Пересматриваем вывод" };
             activity::track(&db, &id, label, |_| {
                 let mut review = review::load(&db, &id)?;
+                review.require_full_review()?;
                 focus::run(data, &db, &mut review, &revision, &target, &message, recheck, clarify)?;
                 review::save(&db, &review)?;
                 if clarify && review.current()?.focus.get(&target).and_then(|turns| turns.last())
@@ -271,6 +275,7 @@ fn dispatch(data: &Path, request: Request, progress: impl Fn(&str, &str)) -> Res
         }
         Request::PrepareFindings { id, revision } => {
             let mut review = review::load(&db, &id)?;
+            review.require_full_review()?;
             if review.current()?.id != revision { return Err("Выберите текущую версию.".into()); }
             if triage::collect(&mut review, &db)? { review::save(&db, &review)?; }
             overhead::enqueue(&db, &review, review.current()?)?;
@@ -306,6 +311,7 @@ fn dispatch(data: &Path, request: Request, progress: impl Fn(&str, &str)) -> Res
         }
         Request::SaveFeedback { id, feedback } => {
             let mut review = review::load(&db, &id)?;
+            review.require_full_review()?;
             if save_feedback(&mut review, feedback)? {
                 review::save(&db, &review)?;
             }
@@ -343,6 +349,7 @@ fn dispatch(data: &Path, request: Request, progress: impl Fn(&str, &str)) -> Res
             action,
         } => {
             let mut review = review::load(&db, &id)?;
+            review.require_full_review()?;
             review.error = apply_action(data, &mut review, &revision, action).err();
             review::save(&db, &review)?;
             output(review)
@@ -359,6 +366,7 @@ fn dispatch(data: &Path, request: Request, progress: impl Fn(&str, &str)) -> Res
         } => {
             if ensure {
                 let review = review::load(&db, &id)?;
+                review.require_full_review()?;
                 if let Some(current) = review.revisions.last().filter(|item| item.id == revision) {
                     overhead::enqueue(&db, &review, current)?;
                     overhead::kick(data, &db)?;
@@ -377,6 +385,7 @@ fn dispatch(data: &Path, request: Request, progress: impl Fn(&str, &str)) -> Res
         }
         Request::SetOverheadPaused { id, revision, paused } => {
             let review = review::load(&db, &id)?;
+            review.require_full_review()?;
             let current = review.current()?;
             if current.id != revision { return Err("Выберите текущую версию ревью.".into()); }
             overhead::set_paused(&db, &id, paused)?;
@@ -451,8 +460,17 @@ fn validate_profile(repository: &Path, profile: &review::ReviewProfile) -> Resul
     Ok(())
 }
 
+fn review_brief(task: &str, is_instruction: bool, mode: review::ReviewMode) -> Result<(String, Option<String>)> {
+    let context = if mode == review::ReviewMode::Immersion && !is_instruction && task.trim().is_empty() {
+        "Как устроены изменения в выбранном снимке"
+    } else {
+        task
+    };
+    brief::input(context, is_instruction)
+}
+
 fn create_review(data: &Path, db: &Connection, input: ReviewInput) -> Result<Review> {
-    let (task, task_instruction) = brief::input(&input.task, input.task_is_instruction)?;
+    let (task, task_instruction) = review_brief(&input.task, input.task_is_instruction, input.review_mode)?;
     let session_path = input.session_path.as_deref().map(absolute_directory).transpose()?;
     if input.bb_thread_id.as_ref().is_some_and(|id| id.is_empty() || id.len() > 128 ||
         !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')) {
@@ -467,7 +485,11 @@ fn create_review(data: &Path, db: &Connection, input: ReviewInput) -> Result<Rev
         }
         Some(lock)
     } else { None };
-    let check_command = input.check_command.trim().to_owned();
+    let check_command = if input.review_mode == review::ReviewMode::Immersion {
+        String::new()
+    } else {
+        input.check_command.trim().to_owned()
+    };
     if check_command.len() > 1500 {
         return Err("Укажите команду проверки длиной до 1500 байт.".into());
     }
@@ -507,6 +529,7 @@ fn create_review(data: &Path, db: &Connection, input: ReviewInput) -> Result<Rev
         source_branch: input.source_branch,
         target_branch: input.target_branch,
         mode: input.mode,
+        review_mode: input.review_mode,
         task,
         task_instruction,
         bb_thread_id: input.bb_thread_id,
@@ -554,11 +577,12 @@ fn run_review(
     if let Err(error) = result {
         review.error = Some(error);
     }
-    if review.error.is_none() { triage::collect(&mut review, db)?; }
+    let full_review = review.review_mode == review::ReviewMode::Full;
+    if review.error.is_none() && full_review { triage::collect(&mut review, db)?; }
     review::save(db, &review)?;
     if review.error.is_none() {
         let _ = db.execute("DELETE FROM review_checkpoints WHERE review=?1", [&review.id]);
-        if overhead::enqueue(db, &review, review.current()?).is_ok() {
+        if full_review && overhead::enqueue(db, &review, review.current()?).is_ok() {
             let _ = overhead::kick(data, db);
         }
     }
@@ -629,7 +653,7 @@ fn run_agent(
     report.verify_rechecks(&note_ids, &sources)?;
     progress("Сохраняем отчёт ревью");
     workspace.retain(review, &id, &tree)?;
-    review.thread = Some(layers.threads[2].clone());
+    review.thread = layers.threads.iter().rev().find(|thread| !thread.is_empty()).cloned();
     review.profile = profile.clone();
     review.revisions.push(Revision {
         focus: Default::default(),
@@ -907,6 +931,7 @@ mod tests {
         let repository = fs::canonicalize(&repo).unwrap();
         assert_eq!(project, json!(repository));
         let input = |mode, session_path, thread: &str| ReviewInput {
+            review_mode: review::ReviewMode::Full,
             profile: None,
             project: repository.to_string_lossy().into_owned(),
             task: "Проверь изменения сервиса.".into(),
@@ -972,6 +997,7 @@ mod tests {
         let db = review::open(&data).unwrap();
         review::add_project(&db, repo.to_str().unwrap()).unwrap();
         let input = |mode| ReviewInput {
+            review_mode: review::ReviewMode::Full,
             profile: None,
             project: repo.to_str().unwrap().into(),
             task: "Одна процентная скидка для цены.".into(),
@@ -1157,6 +1183,7 @@ mod tests {
         assert_eq!(work.head, feature_head);
         assert_eq!(work.base, original_head);
         let mut session = Review {
+            review_mode: review::ReviewMode::Full,
             profile: None,
             id, repository: repo.clone(), worktree: work.worktree, base: work.base,
             scope: None,
